@@ -1,0 +1,22 @@
+# Limit this additional ingress to the one staging namespace used by the
+# onboarding pipeline. The EvalHub API already accepts router ingress;
+# these workers call the internal service directly on its TLS port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: evalhub-tenant-callback-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: eval-hub
+      component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: __STAGING_NAMESPACE__
+      ports:
+        - protocol: TCP
+          port: 8443

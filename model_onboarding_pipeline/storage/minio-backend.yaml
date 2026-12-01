@@ -89,7 +89,7 @@ spec:
               subPath: minio
           terminationMessagePolicy: File
           image: >-
-            quay.io/minio/minio:latest
+            quay.io/howang/minio-standard@sha256:4072e6e5ca54a2d42b713eec9b39e1bbf277fad783afc5f5ed2cec8c2ea38c43
           args:
             - server
             - /data

@@ -49,11 +49,11 @@ spec:
         verbatim and the model-id -> modelcar-repo:tag derivation is skipped.
     - name: artifact-scan-image
       type: string
-      default: "registry.access.redhat.com/ubi9/python-311:latest"
+      default: "registry.access.redhat.com/ubi9/ubi-micro:latest"
       description: >-
         Container image scanned by Trivy for the artifact security scan. Defaults
-        to a fast, publicly-pullable image for demos. For a real onboarding, set
-        this to the serving-runtime image the model will actually run in
+        to a small, publicly-pullable UBI image for demos. For a real onboarding,
+        set this to the serving-runtime image the model will actually run in
         (e.g. registry.redhat.io/rhaiis/vllm-cuda-rhel9:3.2.4) - note that image
         requires a registry pull secret on the node.
     - name: artifact-cve-threshold

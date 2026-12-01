@@ -101,10 +101,11 @@ spec:
         and skip the model-id -> modelcar-repo:tag derivation.
       name: modelcar-image
       type: string
-    - default: "registry.access.redhat.com/ubi9/python-311:latest"
+    - default: "registry.access.redhat.com/ubi9/ubi-micro:latest"
       description: >-
-        Image scanned by Trivy for the artifact security scan. For a real
-        onboarding set this to the serving-runtime image (needs a pull secret).
+        Image scanned by Trivy for the artifact security scan. The demo defaults
+        to a small UBI image; for real onboarding set this to the serving-runtime
+        image (needs a pull secret).
       name: artifact-scan-image
       type: string
     - default: "critical"
@@ -120,7 +121,7 @@ spec:
       name: allowed-architectures
       type: string
     # Model Registry (in-cluster REST service)
-    - default: "http://modelops-registry.rhoai-model-registries.svc.cluster.local"
+    - default: "http://modelops-registry-rest.rhoai-model-registries.svc.cluster.local"
       description: OpenShift AI Model Registry REST base URL (in-cluster service)
       name: mr-server
       type: string
@@ -165,8 +166,8 @@ spec:
       description: Concurrency (number of sequences)
       name: concurrency
       type: string
-    - default: "true"
-      description: Allow time-slicing if GPUs insufficient
+    - default: "false"
+      description: Allow time-slicing only when GPU isolation policy is shared
       name: allow-time-slicing
       type: string
     - default: "false"

@@ -706,47 +706,83 @@ spec:
                 plan["reason"] = "no GPU nodes discovered"
                 return plan
 
-            # Prefer a node that still has free GPUs. Only plan co-residence
-            # when every card is occupied — otherwise a leftover sandbox
-            # predictor on one node blocks a deploy that could use the other.
-            free_nodes = [(n, d) for n, d in node_gpus.items() if d.get("free", 0) > 0]
+            # Dedicated GPUs always take priority, even if a time-sliced node
+            # has an unused logical replica. Time-slicing is an explicit
+            # shared-policy opt-in; device-plugin replicas do not reserve VRAM.
+            dedicated_free_nodes = [
+                (n, d) for n, d in node_gpus.items()
+                if d.get("free", 0) > 0 and not d.get("time_sliced")
+            ]
+            if dedicated_free_nodes:
+                node_name, node = max(dedicated_free_nodes, key=lambda kv: kv[1]["free"])
+                plan["reason"] = ("free dedicated GPU capacity on {} ({} free); "
+                                  "no sharing required".format(node_name, node["free"]))
+                return plan
+
+            # Never turn an insufficient dedicated-GPU plan into a cluster-
+            # wide device-plugin change unless the caller explicitly selected
+            # shared isolation and allowed time-slicing.
+            if ISOLATION != "shared":
+                plan["reason"] = (
+                    "no free dedicated GPU; gpu-isolation-policy={!r} forbids "
+                    "time-slicing (select shared explicitly to opt in)".format(ISOLATION))
+                plan["does_not_fit"] = True
+                return plan
+            if not ALLOW_TS:
+                plan["reason"] = (
+                    "no free dedicated GPU and allow-time-slicing is false")
+                plan["does_not_fit"] = True
+                return plan
+
+            free_shared_nodes = [
+                (n, d) for n, d in node_gpus.items()
+                if d.get("free", 0) > 0 and d.get("time_sliced")
+            ]
+            empty_shared_nodes = [
+                (n, d) for n, d in free_shared_nodes if not d["occupants"]
+            ]
             occ_nodes = [(n, d) for n, d in node_gpus.items() if d["occupants"]]
-            if free_nodes:
-                node_name, node = max(free_nodes, key=lambda kv: kv[1]["free"])
+            # Prefer an already time-sliced node with free logical replicas
+            # and no current model. This uses the existing device-plugin
+            # config without creating a new co-resident memory constraint.
+            if empty_shared_nodes:
+                node_name, node = max(empty_shared_nodes, key=lambda kv: kv[1]["free"])
+            elif free_shared_nodes:
+                node_name, node = max(free_shared_nodes, key=lambda kv: kv[1]["free"])
             elif occ_nodes:
-                node_name, node = occ_nodes[0]
+                node_name, node = min(occ_nodes, key=lambda kv: len(kv[1]["occupants"]))
             else:
-                node_name, node = min(node_gpus.items(), key=lambda kv: kv[1]["free"])
+                plan["reason"] = "no schedulable GPU nodes were found"
+                plan["does_not_fit"] = True
+                return plan
 
             phys_mem = node["physical_memory_gb"]
             existing = node["occupants"]
             n_existing = len(existing)
-
-            # Time-sliced cards with idle slices still count as free capacity.
-            if node.get("free", 0) > 0 and n_existing == 0:
-                plan["reason"] = ("free GPU capacity on {} ({} free); "
-                                  "no sharing required".format(node_name, node["free"]))
-                return plan
-
-            has_free_dedicated = (total_free > 0) and (not node["time_sliced"])
-            if has_free_dedicated:
-                plan["reason"] = ("a free dedicated GPU is available ({} free); "
-                                  "no sharing required".format(total_free))
-                return plan
-
-            if not ALLOW_TS:
-                plan["reason"] = ("GPU is fully allocated and allow-time-slicing "
-                                  "is false; cannot fit the new model")
-                return plan
-            if ISOLATION == "dedicated" and not ALLOW_TS:
-                plan["reason"] = "isolation policy is 'dedicated'; sharing disallowed"
-                return plan
 
             models_to_coreside = n_existing + 1
             replicas = max(models_to_coreside, node["replicas_per_gpu"])
             replicas = min(replicas, MAX_TIME_SLICES)
             target_util = round(0.9 / models_to_coreside, 2)
             share_gb = target_util * phys_mem
+
+            unmanaged = [
+                occ for occ in existing
+                if not occ.get("inferenceservice") and (
+                    occ.get("gpu_memory_utilization") is None
+                    or occ["gpu_memory_utilization"] > target_util + 0.01
+                )
+            ]
+            if unmanaged:
+                models = ", ".join("{}/{}".format(x["namespace"], x["pod"])
+                                    for x in unmanaged)
+                plan["reason"] = (
+                    "cannot safely time-slice on {}: co-resident workload(s) {} "
+                    "cannot be capped by the pipeline; free a GPU or reconfigure "
+                    "them before retrying".format(node_name, models))
+                plan["does_not_fit"] = True
+                return plan
+
             # Feasibility for time-slicing is bounded by the model WEIGHTS (+a
             # little overhead), NOT weights+full-KV: --gpu-memory-utilization
             # caps vLLM's allocation and the KV cache is elastic (it simply
@@ -775,12 +811,20 @@ spec:
             # We only need to (re)configure time-slicing if the GPU isn't
             # already advertising at least `replicas` slices.
             plan["reconfigure_time_slicing"] = node["replicas_per_gpu"] < replicas
-            plan["reason"] = (
-                "GPU {} on {} is fully allocated with {} existing model(s); "
-                "time-slice {}-way and cap each model at "
-                "--gpu-memory-utilization={} (~{:.1f} GB each of {:.1f} GB)".format(
-                    node["product"], node_name, n_existing, replicas,
-                    target_util, share_gb, phys_mem))
+            if n_existing:
+                plan["reason"] = (
+                    "GPU {} on {} has {} co-resident model(s); time-slice {}-way "
+                    "and cap each model at --gpu-memory-utilization={} "
+                    "(~{:.1f} GB each of {:.1f} GB)".format(
+                        node["product"], node_name, n_existing, replicas,
+                        target_util, share_gb, phys_mem))
+            else:
+                plan["reason"] = (
+                    "unoccupied time-sliced GPU {} on {} has {} free logical "
+                    "replica(s); use one shared slot at --gpu-memory-utilization={} "
+                    "(~{:.1f} GB of {:.1f} GB) without changing the device plugin".format(
+                        node["product"], node_name, node.get("free", 0),
+                        target_util, share_gb, phys_mem))
 
             # Co-resident models that need to be redeployed at the lower split.
             for occ in existing:
@@ -809,17 +853,21 @@ spec:
                 "gpu_per_replica": 1, "replicas": 1, "total_gpus": 1,
                 "time_slices": replicas,
                 "topology": {"tp": 1, "pp": 1, "dp": 1, "sharing": "time_slicing"},
-                "pros": [
+                "pros": ([
                     "Fits the new model onto an already-occupied {} alongside "
                     "{} existing model(s)".format(node["product"], n_existing),
-                    "No extra hardware; both models share the card",
-                ],
+                    "Existing co-resident workloads are capped before deployment",
+                ] if n_existing else [
+                    "Uses a free logical replica on an empty {} node".format(node["product"]),
+                    "Reuses the current device-plugin configuration without changing it",
+                ]),
                 "cons": [
-                    "Shared compute/memory (noisy neighbor); not for strict "
-                    "latency SLOs",
+                    "NVIDIA time-slicing shares compute and does not partition VRAM; "
+                    "not for strict latency SLOs",
+                ] + ([
                     "Co-resident model(s) redeployed at "
                     "--gpu-memory-utilization={}".format(target_util),
-                ],
+                ] if n_existing else []),
                 "vllm_flags": ts_flags,
                 "gpu_sharing": plan,
             }
@@ -866,11 +914,11 @@ spec:
         with open("gpu-sharing-plan.json", "w") as f:
             json.dump(gpu_sharing_plan, f, indent=2)
 
-        # If sharing was required but the model does not even fit time-sliced,
-        # force a BLOCKED recommendation.
+        # Any unsafe or infeasible capacity plan must block deployment before
+        # the apply-gpu-sharing task can modify the cluster-wide device plugin.
         if gpu_sharing_plan.get("does_not_fit"):
             options = [{
-                "name": "BLOCKED - Does Not Fit Even Time-Sliced", "status": "blocked",
+                "name": "BLOCKED - No Safe GPU Capacity", "status": "blocked",
                 "gpu_per_replica": 0, "replicas": 0, "total_gpus": 0, "topology": {},
                 "pros": [], "cons": [gpu_sharing_plan.get("reason", "insufficient capacity")],
                 "vllm_flags": [],

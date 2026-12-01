@@ -75,8 +75,9 @@ dsc_name() {
 phase_s3() {
   log "Phase 1: S3 storage"
   ensure_ns "$S3_NS"
-  apply "$ROOT/model_onboarding_pipeline/storage/minio-backend.yaml"
-  apply "$ROOT/model_onboarding_pipeline/storage/s3ui-deployment.yaml"
+  # These manifests do not set metadata.namespace; always scope them to S3_NS.
+  oc apply -n "$S3_NS" -f "$ROOT/model_onboarding_pipeline/storage/minio-backend.yaml"
+  oc apply -n "$S3_NS" -f "$ROOT/model_onboarding_pipeline/storage/s3ui-deployment.yaml"
   wait_ready_label "$S3_NS" app=minio 180s
   wait_ready_label "$S3_NS" app=s3-ui 180s
 
@@ -174,6 +175,10 @@ phase_registry() {
   oc wait -n "$REGISTRY_NS" --for=condition=Available \
     modelregistry.modelregistry.opendatahub.io/modelops-registry --timeout=300s || \
     warn "ModelRegistry CR not Available yet; continuing"
+  # The RHOAI operator publishes only its authenticated 8443 service port,
+  # while the pipeline uses the unauthenticated in-cluster REST API on 8080.
+  # Give that API a stable ClusterIP service without exposing it through a Route.
+  oc apply -n "$REGISTRY_NS" -f "$ROOT/model_onboarding_pipeline/model-registry/rest-service.yaml"
   apply "$ROOT/model_onboarding_pipeline/model-registry/networkpolicy.yaml"
 }
 
@@ -387,6 +392,10 @@ phase_pipeline() {
   apply "$ROOT/model_onboarding_pipeline/model-intake-pipeline/pipeline/staging-namespace.yaml"
   oc label namespace "$PIPELINE_NS" evalhub.trustyai.opendatahub.io/tenant= --overwrite >/dev/null || true
   oc label namespace "$STAGING_NS" evalhub.trustyai.opendatahub.io/tenant= --overwrite >/dev/null || true
+  sed "s/__STAGING_NAMESPACE__/${STAGING_NS}/g" \
+    "$ROOT/model_onboarding_pipeline/evalhub/evalhub-tenant-callback-networkpolicy.yaml" | \
+    oc apply -n "$RHOAI_NS" -f -
+  ok "EvalHub callbacks allowed from staging namespace $STAGING_NS"
 
   ensure_gpu_hardware_profile
 
@@ -400,7 +409,7 @@ phase_pipeline() {
     warn "NemoGuardrails CRD not installed; live model wrap will be skipped"
   fi
   apply "$ROOT/model_onboarding_pipeline/model-intake-pipeline/pipeline/inferenceservice-rbac.yaml"
-  apply "$ROOT/model_onboarding_pipeline/model-intake-pipeline/pipeline/pvc.yaml"
+  oc apply -n "$PIPELINE_NS" -f "$ROOT/model_onboarding_pipeline/model-intake-pipeline/pipeline/pvc.yaml"
 
   oc create configmap mmlu-manifest -n "$PIPELINE_NS" \
     --from-file="$ROOT/model_onboarding_pipeline/model-intake-pipeline/pipeline/mmlu.yaml" \

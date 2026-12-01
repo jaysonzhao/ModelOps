@@ -12,12 +12,12 @@ The `pipeline` SA must have cluster-scoped `nodes` read (the `cluster-reader` Cl
 
 ## Advisor Reports BLOCKED
 
-Expected when the cluster lacks enough free GPU memory. Check `gpu-advisor-summary.txt` in the shared workspace or TaskRun logs for the specific shortfall.
+Expected when the cluster lacks a free dedicated GPU, the selected isolation policy forbids sharing, or the existing GPU workloads cannot safely share the device. The default is `gpu-isolation-policy=dedicated` and `allow-time-slicing=false`. Check `gpu-advisor-summary.txt` in the shared workspace or TaskRun logs for the specific reason.
 
 Options:
 - Add GPUs
 - Lower `context-length` / `concurrency`
-- Enable `allow-time-slicing` to pack models on shared GPU
+- Explicitly choose `gpu-isolation-policy=shared` and `allow-time-slicing=true` to opt into time-slicing. NVIDIA time-slicing does not partition VRAM; unmanaged co-resident workloads or models that cannot start under the lower memory cap will block deployment.
 - Point `advisor-endpoint` at a remote agent that can recommend quantization
 
 ## Remote Endpoint (advisor-endpoint)

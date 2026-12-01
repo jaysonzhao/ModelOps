@@ -23,8 +23,10 @@ spec:
     Helm values are derived automatically from the gpu-advisor Task's
     deployment-options.json (found on shared-workspace) - GPU count,
     tensor-parallel-size, and vllm_flags come from the APPROVED plan, not
-    from guesswork at deploy time. Set valuesContent to fully override
-    this behavior with your own Helm values.
+    from guesswork at deploy time. For an approved shared-GPU plan, the
+    deployment is pinned to the planned GPU node so scheduling cannot place
+    it on a different, unprepared GPU. Set valuesContent to supply base Helm
+    values; the planned node selector is still enforced for shared plans.
   params:
     - name: releaseName
       type: string
@@ -60,8 +62,8 @@ spec:
       type: string
       default: ""
       description: >-
-        Optional full Helm values YAML. When set, this is used verbatim
-        and the gpu-advisor-derived sizing below is ignored.
+        Optional Helm values YAML. When set, gpu-advisor sizing is ignored;
+        for shared-GPU plans the planned nodeSelector is still enforced.
     - name: gpu-count-override
       type: string
       default: ""
@@ -161,10 +163,50 @@ spec:
             or os.environ.get("RELEASE_NAME_FOR_SR", "").strip()
         )
 
+        sharing_plan = {}
+        if os.path.isfile("gpu-sharing-plan.json"):
+            try:
+                with open("gpu-sharing-plan.json") as f:
+                    sharing_plan = json.load(f)
+            except Exception as e:
+                print("FATAL: could not parse gpu-sharing-plan.json: {}".format(e), file=sys.stderr)
+                sys.exit(1)
+        if sharing_plan.get("does_not_fit"):
+            print("FATAL: GPU advisor blocked deployment: {}".format(
+                sharing_plan.get("reason", "no safe GPU capacity")), file=sys.stderr)
+            sys.exit(1)
+
+        def enforce_shared_gpu_node(values):
+            if not sharing_plan.get("enabled"):
+                return
+            node = (sharing_plan.get("node") or "").strip()
+            if not node:
+                print("FATAL: shared-GPU plan has no target node.", file=sys.stderr)
+                sys.exit(1)
+            selector = values.setdefault("nodeSelector", {})
+            if not isinstance(selector, dict):
+                print("FATAL: Helm nodeSelector must be a mapping.", file=sys.stderr)
+                sys.exit(1)
+            hostname_key = "kubernetes.io/hostname"
+            selected = selector.get(hostname_key)
+            if selected and selected != node:
+                print("FATAL: caller nodeSelector pins {}={}, but the approved "
+                      "GPU-sharing plan targets {}.".format(hostname_key, selected, node), file=sys.stderr)
+                sys.exit(1)
+            selector[hostname_key] = node
+            print("Pinned shared-GPU deployment to planned node {}.".format(node))
+
         if values_content.strip():
             print("--- Using caller-supplied valuesContent (gpu-advisor sizing ignored) ---")
+            values = yaml.safe_load(values_content)
+            if values is None:
+                values = {}
+            if not isinstance(values, dict):
+                print("FATAL: valuesContent must be a YAML mapping.", file=sys.stderr)
+                sys.exit(1)
+            enforce_shared_gpu_node(values)
             with open("deploy-values.yaml", "w") as f:
-                f.write(values_content)
+                yaml.dump(values, f, default_flow_style=False, sort_keys=False)
             sys.exit(0)
 
         gpu_count = 1
@@ -326,6 +368,8 @@ spec:
         # useExisting.
         if serving_runtime_name:
             values["servingRuntime"] = {"useExisting": serving_runtime_name}
+
+        enforce_shared_gpu_node(values)
 
         with open("deploy-values.yaml", "w") as f:
             yaml.dump(values, f, default_flow_style=False, sort_keys=False)

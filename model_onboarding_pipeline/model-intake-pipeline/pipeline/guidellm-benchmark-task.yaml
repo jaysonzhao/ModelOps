@@ -195,6 +195,28 @@ spec:
             print("  [{}] State: {}".format(attempt, state))
             if state in ("completed", "failed", "cancelled"):
                 break
+            # A completed worker can leave EvalHub pending if its completion
+            # callback cannot reach the EvalHub service. Diagnose this through
+            # the read-only logs endpoint instead of waiting the full timeout.
+            if state in ("pending", "running") and attempt % 4 == 0:
+                try:
+                    log_resp = sess.get(base + "/jobs/" + job_id + "/logs",
+                                        verify=False, timeout=(5, 15))
+                    if log_resp.status_code == 200:
+                        worker_logs = log_resp.text
+                        completed_marker = "Job completed successfully: {}".format(job_id)
+                        callback_errors = (
+                            "Failed to send results to evalhub" in worker_logs
+                            or "Failed to send status to evalhub" in worker_logs
+                        )
+                        if completed_marker in worker_logs and callback_errors:
+                            print("ERROR: GuideLLM completed, but its EvalHub status/results "
+                                  "callback timed out. Allow the job namespace to reach "
+                                  "the EvalHub API service on TCP 8443 using the "
+                                  "evalhub-tenant-callback-ingress NetworkPolicy.")
+                            sys.exit(1)
+                except Exception as e:
+                    print("  Worker-log diagnostic unavailable: {}".format(str(e)[:180]))
         else:
             print("ERROR: Timed out waiting for EvalHub job after {}s.".format(poll_timeout))
             sys.exit(1)

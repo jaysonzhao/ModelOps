@@ -10,6 +10,11 @@ spec:
     gpu-sharing-plan.json on the shared workspace). Runs AFTER the human
     approval gate and BEFORE the model is deployed.
 
+    Time-slicing is only used when the run explicitly selects shared isolation.
+    NVIDIA time-slicing does not partition VRAM. Before changing the cluster-
+    wide device plugin, this task verifies that every co-resident workload
+    needing a lower memory cap is a KServe InferenceService it can update.
+
     When the plan calls for time-slicing (the GPU is fully allocated but the
     new model can share the card with the existing model(s)):
       1. Applies the advisor-generated time-slicing ConfigMap to the NVIDIA
@@ -75,15 +80,31 @@ spec:
         print("--- GPU sharing plan ---")
         print(json.dumps(plan, indent=2))
 
+        if plan.get("does_not_fit"):
+            raise SystemExit("GPU advisor blocked deployment: {}".format(
+                plan.get("reason", "no safe GPU capacity")))
+
         if not plan.get("enabled"):
-            print("\nGPU sharing NOT required: {}".format(plan.get("reason", "n/a")))
-            print("No-op. The model will deploy onto a dedicated GPU.")
+            print("\nGPU sharing not required: {}".format(plan.get("reason", "n/a")))
+            print("No cluster-wide device-plugin changes will be made.")
             raise SystemExit(0)
 
         node = plan["node"]
         replicas = int(plan["replicas"])
         node_timeout = int(os.environ.get("NODE_READY_TIMEOUT", "420"))
         model_timeout = int(os.environ.get("MODEL_READY_TIMEOUT", "600"))
+
+        unmanaged = [
+            cm for cm in plan.get("coresident_models", [])
+            if cm.get("needs_redeploy") and not cm.get("inferenceservice")
+        ]
+        if unmanaged:
+            names = ", ".join("{}/{}".format(x.get("namespace"), x.get("pod"))
+                               for x in unmanaged)
+            raise SystemExit(
+                "Refusing to enable cluster-wide time-slicing: co-resident "
+                "workload(s) {} cannot be capped by this pipeline. Free a GPU "
+                "or reconfigure them before retrying.".format(names))
 
         # 1 + 2. (Re)configure time-slicing on the device plugin if needed.
         if plan.get("reconfigure_time_slicing"):
@@ -135,11 +156,10 @@ spec:
             ns = cm["namespace"]
             isvc = cm["inferenceservice"]
             if not isvc:
-                print("\nWARNING: a co-resident GPU pod ({}/{}) is not a KServe "
-                      "InferenceService; cannot auto-redeploy it. It must be "
-                      "manually reconfigured to --gpu-memory-utilization={}.".format(
-                          cm["namespace"], cm["pod"], target_util))
-                continue
+                raise SystemExit(
+                    "Refusing to continue: co-resident GPU pod {}/{} is not a "
+                    "KServe InferenceService and cannot be capped automatically.".format(
+                        cm["namespace"], cm["pod"]))
 
             print("\n--- Redeploying co-resident model {}/{} at "
                   "--gpu-memory-utilization={} ---".format(ns, isvc, target_util))
@@ -182,10 +202,10 @@ spec:
                 print("  {}/{} is Ready at --gpu-memory-utilization={}.".format(ns, isvc, target_util))
                 redeployed.append("{}/{}".format(ns, isvc))
             else:
-                # Non-fatal: log loudly but let the pipeline proceed to deploy
-                # the new model; operators can inspect the co-resident model.
-                print("  WARNING: {}/{} did not report Ready within {}s after "
-                      "the memory-split change.".format(ns, isvc, model_timeout))
+                raise SystemExit(
+                    "Co-resident model {}/{} did not become Ready within {}s "
+                    "after the GPU memory split changed; refusing to deploy "
+                    "another model onto this GPU.".format(ns, isvc, model_timeout))
 
         print("\n--- GPU sharing applied ---")
         print("Time-sliced node: {} ({} replicas/GPU)".format(node, replicas))

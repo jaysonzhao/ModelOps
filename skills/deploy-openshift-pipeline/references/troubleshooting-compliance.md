@@ -3,7 +3,7 @@
 ## CVE Scan (Trivy)
 
 - The task runs in a non-root pod: `HOME=/tmp` and `TRIVY_CACHE_DIR=/tmp/trivycache`.
-- `artifact-scan-image` defaults to `registry.access.redhat.com/ubi9/python-311:latest` for fast demos. Point at the real serving-runtime image for production onboarding (needs a pull secret).
+- `artifact-scan-image` defaults to `registry.access.redhat.com/ubi9/ubi-micro:latest` for fast demos. Point at the real serving-runtime image for production onboarding (needs a pull secret).
 - `artifact-cve-threshold`: `critical` (default) blocks only on fixable CRITICAL CVEs. `high` blocks on HIGH+CRITICAL. `none` never blocks on CVEs.
 - `ignore-unfixed` (default `true`): Only counts CVEs with an available fix toward the gate.
 

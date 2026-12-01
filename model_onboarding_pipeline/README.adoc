@@ -302,7 +302,7 @@ oc apply -f model-intake-pipeline/pipeline/deploy-maas-task.yaml
 [source,sh,role=execute]
 ----
 oc apply -f model-intake-pipeline/pipeline/model-intake-pipeline.yaml
-oc apply -f model-intake-pipeline/pipeline/pvc.yaml
+oc apply -n vllm -f model-intake-pipeline/pipeline/pvc.yaml
 ----
 
 ==== 9. Deploy the Model Intake UI

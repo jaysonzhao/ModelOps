@@ -51,6 +51,17 @@ oc apply -f model_onboarding_pipeline/model-intake-pipeline/pipeline/evalhub-rba
 
 Without this, `benchmark` fails with `403 Forbidden (user=system:serviceaccount:vllm:pipeline, verb=create, resource=evaluations)`. Prompt-injection gates do not create EvalHub jobs.
 
+GuideLLM workers run in the staging tenant namespace and report status/results to the EvalHub service on TCP 8443. The shared EvalHub namespace NetworkPolicy must allow this callback traffic. `deploy-all.sh` applies `evalhub-tenant-callback-networkpolicy.yaml` scoped to the configured staging namespace; without it, GuideLLM can finish while EvalHub stays `pending` because callback requests time out.
+
+For manual installs, apply the callback policy after setting the staging namespace label:
+
+```bash
+STAGING_NS=vllm-staging
+sed "s/__STAGING_NAMESPACE__/${STAGING_NS}/g" \
+  model_onboarding_pipeline/evalhub/evalhub-tenant-callback-networkpolicy.yaml | \
+  oc apply -n redhat-ods-applications -f -
+```
+
 ### 4. Create ConfigMaps for lm-eval
 
 ```bash
@@ -175,6 +186,7 @@ oc run -n vllm mr-show --image=registry.access.redhat.com/ubi9/ubi-minimal --rm 
 - **Remote GPU advisor fails**: Falls back to local heuristic. Check TaskRun logs for `ERROR calling advisor endpoint:`. Increase `advisor-timeout-seconds` if the agent needs more reasoning time.
 - **Compliance/artifact scan fails with Trivy errors**: The task sets `HOME=/tmp` + `TRIVY_CACHE_DIR=/tmp/trivycache`. If scanning a real serving-runtime image (e.g. `registry.redhat.io/...`), ensure a pull secret exists on the node.
 - **wait-for-approval stuck**: Confirm `approval-api-url` points to the in-cluster Service DNS (`http://model-intake.<ns>.svc.cluster.local:8080`), NOT the public Route.
+- **GuideLLM worker completes but EvalHub remains pending**: Check the EvalHub job logs for `Failed to send results to evalhub: timed out`. Ensure the staging namespace has the `evalhub.trustyai.opendatahub.io/tenant` label and the scoped `evalhub-tenant-callback-ingress` NetworkPolicy allows that namespace to reach EvalHub on TCP 8443.
 - **Time-slicing persists cluster-wide** after the pipeline. To revert: see `references/gpu-sharing.md`.
 - **lm-eval tasks are disabled by default** (commented out in the Pipeline). Re-enable by uncommenting in `model-intake-pipeline.yaml`.
 - **`registry.access.redhat.com` 502 / pod not found**: `:latest` defaults to Always-pull. `deploy-model` and `guardrail-eval` set `imagePullPolicy: IfNotPresent`, and the deploy/scan pipeline tasks retry 3 times. The UI "pod not found" message usually means Tekton failed the TaskRun on the first ErrImagePull and deleted the pod.

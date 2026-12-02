@@ -711,7 +711,7 @@ spec:
             # shared-policy opt-in; device-plugin replicas do not reserve VRAM.
             dedicated_free_nodes = [
                 (n, d) for n, d in node_gpus.items()
-                if d.get("free", 0) > 0 and not d.get("time_sliced")
+                if d.get("schedulable") and d.get("free", 0) > 0 and not d.get("time_sliced")
             ]
             if dedicated_free_nodes:
                 node_name, node = max(dedicated_free_nodes, key=lambda kv: kv[1]["free"])
@@ -734,73 +734,95 @@ spec:
                 plan["does_not_fit"] = True
                 return plan
 
-            free_shared_nodes = [
+            # Consider only schedulable nodes that already have a free shared
+            # slot or a workload that can be capped/redeployed. Rank viable
+            # candidates before choosing one so an unsafe unmanaged occupant
+            # on the first node cannot hide a safe KServe-managed candidate.
+            candidates = [
                 (n, d) for n, d in node_gpus.items()
-                if d.get("free", 0) > 0 and d.get("time_sliced")
+                if d.get("schedulable") and (
+                    (d.get("free", 0) > 0 and d.get("time_sliced"))
+                    or d.get("occupants")
+                )
             ]
-            empty_shared_nodes = [
-                (n, d) for n, d in free_shared_nodes if not d["occupants"]
-            ]
-            occ_nodes = [(n, d) for n, d in node_gpus.items() if d["occupants"]]
-            # Prefer an already time-sliced node with free logical replicas
-            # and no current model. This uses the existing device-plugin
-            # config without creating a new co-resident memory constraint.
-            if empty_shared_nodes:
-                node_name, node = max(empty_shared_nodes, key=lambda kv: kv[1]["free"])
-            elif free_shared_nodes:
-                node_name, node = max(free_shared_nodes, key=lambda kv: kv[1]["free"])
-            elif occ_nodes:
-                node_name, node = min(occ_nodes, key=lambda kv: len(kv[1]["occupants"]))
-            else:
+            if not candidates:
                 plan["reason"] = "no schedulable GPU nodes were found"
                 plan["does_not_fit"] = True
                 return plan
 
+            weight_gb = (param_count * 2) / 1e9 if param_count else (total_gb or 0.0)
+            min_footprint = weight_gb * 1.2
+            evaluations = []
+            for candidate_name, candidate in candidates:
+                existing = candidate["occupants"]
+                models_to_coreside = len(existing) + 1
+                replicas = max(models_to_coreside, candidate["replicas_per_gpu"])
+                target_util = round(0.9 / models_to_coreside, 2)
+                share_gb = target_util * candidate["physical_memory_gb"]
+                unmanaged = [
+                    occ for occ in existing
+                    if not occ.get("inferenceservice") and (
+                        occ.get("gpu_memory_utilization") is None
+                        or occ["gpu_memory_utilization"] > target_util + 0.01
+                    )
+                ]
+                if replicas > MAX_TIME_SLICES:
+                    reason = "requires {} time-slices/GPU, above the configured maximum of {}".format(
+                        replicas, MAX_TIME_SLICES)
+                elif unmanaged:
+                    models = ", ".join("{}/{}".format(x["namespace"], x["pod"])
+                                        for x in unmanaged)
+                    reason = "unmanaged co-resident workload(s) {} cannot be safely capped".format(models)
+                elif min_footprint > share_gb + 0.01:
+                    reason = "model needs ~{:.1f} GB for weights/runtime, but this share provides ~{:.1f} GB".format(
+                        min_footprint, share_gb)
+                else:
+                    reason = ""
+                evaluations.append((candidate_name, candidate, reason, replicas, target_util, share_gb))
+
+            viable = [item for item in evaluations if not item[2]]
+            if viable:
+                # Empty shared nodes are least disruptive. Otherwise choose a
+                # safe free shared slot, then minimize co-residents and prefer
+                # the node with the most remaining slots.
+                def candidate_rank(item):
+                    name, data = item[0], item[1]
+                    if data.get("time_sliced") and data.get("free", 0) > 0 and not data["occupants"]:
+                        preference = 0
+                    elif data.get("time_sliced") and data.get("free", 0) > 0:
+                        preference = 1
+                    else:
+                        preference = 2
+                    return preference, len(data["occupants"]), -data.get("free", 0), name
+                selected = min(viable, key=candidate_rank)
+            else:
+                # Preserve fail-closed behavior while explaining the most
+                # promising candidate's actual safety or memory blocker.
+                selected = min(
+                    evaluations,
+                    key=lambda item: (
+                        0 if "unmanaged co-resident" in item[2] else 1,
+                        len(item[1]["occupants"]),
+                        -item[1]["physical_memory_gb"],
+                    ),
+                )
+                node_name, node, reason = selected[:3]
+                plan["reason"] = "no safe shared placement: {} on {}".format(reason, node_name)
+                plan["does_not_fit"] = True
+                return plan
+
+            node_name, node, _, replicas, target_util, share_gb = selected
+
             phys_mem = node["physical_memory_gb"]
             existing = node["occupants"]
             n_existing = len(existing)
-
             models_to_coreside = n_existing + 1
-            replicas = max(models_to_coreside, node["replicas_per_gpu"])
-            replicas = min(replicas, MAX_TIME_SLICES)
-            target_util = round(0.9 / models_to_coreside, 2)
-            share_gb = target_util * phys_mem
-
-            unmanaged = [
-                occ for occ in existing
-                if not occ.get("inferenceservice") and (
-                    occ.get("gpu_memory_utilization") is None
-                    or occ["gpu_memory_utilization"] > target_util + 0.01
-                )
-            ]
-            if unmanaged:
-                models = ", ".join("{}/{}".format(x["namespace"], x["pod"])
-                                    for x in unmanaged)
-                plan["reason"] = (
-                    "cannot safely time-slice on {}: co-resident workload(s) {} "
-                    "cannot be capped by the pipeline; free a GPU or reconfigure "
-                    "them before retrying".format(node_name, models))
-                plan["does_not_fit"] = True
-                return plan
 
             # Feasibility for time-slicing is bounded by the model WEIGHTS (+a
             # little overhead), NOT weights+full-KV: --gpu-memory-utilization
             # caps vLLM's allocation and the KV cache is elastic (it simply
-            # shrinks to whatever fits in the share). So compare the weight
-            # footprint against the per-model share.
-            weight_gb = (param_count * 2) / 1e9 if param_count else (total_gb or 0.0)
-            min_footprint = weight_gb * 1.2  # weights + ~20% runtime/overhead
-            new_need = total_gb or 0.0
-
-            if min_footprint > share_gb + 0.01:
-                plan["reason"] = (
-                    "even time-slicing {}-way gives only {:.1f} GB/model, but the "
-                    "new model's weights need ~{:.1f} GB - does not fit".format(
-                        models_to_coreside, share_gb, min_footprint))
-                plan["enabled"] = False
-                plan["does_not_fit"] = True
-                return plan
-
+            # shrinks to whatever fits in the share). Candidate selection
+            # already checked that the weight footprint fits the per-model share.
             # Feasible via time-slicing.
             plan["enabled"] = True
             plan["node"] = node_name
@@ -936,9 +958,21 @@ spec:
             summary.append("**Estimated parameters**: {:.1f}B".format(param_count / 1e9))
         if total_gb:
             summary.append("**Estimated memory**: {:.2f} GB".format(total_gb))
+        dedicated_free = sum(
+            d.get("free", 0) for d in node_gpus.values()
+            if d.get("schedulable") and not d.get("time_sliced")
+        )
+        shared_free = sum(
+            d.get("free", 0) for d in node_gpus.values()
+            if d.get("schedulable") and d.get("time_sliced")
+        )
         summary.extend([
             "**Cluster**: {} total GPUs, {} free, largest single node: {}".format(
                 total_alloc, total_free, largest_free),
+            "**Free dedicated GPUs**: {}; **Free shared slots**: {}".format(
+                dedicated_free, shared_free),
+            "**GPU isolation policy**: {}; **Time-slicing allowed**: {}".format(
+                ISOLATION, str(ALLOW_TS).lower()),
             "", "## Recommendation"
         ])
 
@@ -1003,12 +1037,36 @@ spec:
                 "approves this plan in the model intake UI.", "",
             ])
         else:
+            reason = gpu_sharing_plan.get("reason") or "the selected policy has no safe GPU placement"
             summary.extend([
-                "", "**NO FEASIBLE OPTIONS**. The model cannot be deployed with current GPU capacity.", "",
-                "Suggestions:", "- Add GPUs to cluster", "- Use quantization (INT8/INT4)",
-                "- Reduce context length or concurrency", "",
-                "**BLOCKED** - halting pipeline before approval/deploy stages."
+                "", "**NO FEASIBLE OPTIONS** under the selected GPU policy.", "",
+                "**Advisor reason**: {}".format(reason), "",
             ])
+            if dedicated_free == 0 and shared_free > 0 and ISOLATION != "shared":
+                if total_gb <= min_mem:
+                    summary.extend([
+                        "The estimated {:.2f} GB model footprint fits within {:.1f} GB usable on one GPU. "
+                        "The free capacity is on time-sliced GPUs, which this request's `{}` isolation "
+                        "policy does not permit.".format(total_gb, min_mem, ISOLATION),
+                        "To opt into that capacity, select **Shared capacity is acceptable** in the intake form. "
+                        "The advisor will still block if co-resident workloads cannot be managed safely.", "",
+                    ])
+                else:
+                    summary.extend([
+                        "Free capacity is on time-sliced GPUs, which this request's `{}` isolation policy does not permit. "
+                        "Selecting shared capacity opts into time-slicing, subject to model memory and co-resident safety checks.", "",
+                    ])
+            elif ISOLATION == "shared" and not ALLOW_TS:
+                summary.extend([
+                    "Shared isolation was selected, but `allow-time-slicing` is false. Both settings must opt in; "
+                    "check the intake UI parameter mapping or explicitly set `allow-time-slicing=true`.", "",
+                ])
+            elif "does not fit" in reason or "needs ~" in reason:
+                summary.extend([
+                    "Suggestions:", "- Reduce context length or concurrency",
+                    "- Use a smaller or quantized model", "- Add GPU memory/capacity", "",
+                ])
+            summary.append("**BLOCKED** - halting pipeline before approval/deploy stages.")
 
         with open("gpu-inventory.json", "w") as f:
             json.dump(gpu_inventory, f, indent=2)

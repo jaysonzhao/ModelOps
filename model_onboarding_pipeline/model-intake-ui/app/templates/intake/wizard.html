@@ -138,7 +138,7 @@
             </div>
             <div class="form-group">
                 <label>Isolation Requirement</label>
-                <p class="form-hint">Derives GPU allocation policy.</p>
+                <p class="form-hint">Shared capacity enables NVIDIA time-slicing when needed. It shares compute, not VRAM; managed co-resident models may be redeployed with lower memory limits, and unmanaged workloads can block placement.</p>
                 <select name="gpu-isolation-policy">
                     <option value="shared" {% if defaults['gpu-isolation-policy'] == 'shared' %}selected{% endif %}>Shared capacity is acceptable</option>
                     <option value="dedicated" {% if defaults['gpu-isolation-policy'] == 'dedicated' %}selected{% endif %}>Dedicated GPU resources</option>

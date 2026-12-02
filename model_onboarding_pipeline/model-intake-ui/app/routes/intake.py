@@ -126,6 +126,9 @@ def _pipeline_params_from_form(form_data):
 
     tokenizer = form_data.get("model-tokenizer", "").strip()
     model_id = model_uri if model_source == "huggingface" else (tokenizer or model_name)
+    isolation_policy = form_data.get("gpu-isolation-policy", "dedicated") or "dedicated"
+    if isolation_policy not in {"shared", "dedicated", "isolated"}:
+        raise ValueError("Unsupported GPU isolation policy.")
     garak_profiles, unknown_profiles = normalize_profile_ids(form_data.get("garak-owasp-profiles"))
     if unknown_profiles:
         raise ValueError("Unsupported Garak profile selection.")
@@ -145,7 +148,8 @@ def _pipeline_params_from_form(form_data):
         "staging-namespace": staging_ns,
         "context-length": form_data.get("context-length", "").strip() or "32768",
         "concurrency": form_data.get("concurrency", "").strip() or "4",
-        "gpu-isolation-policy": form_data.get("gpu-isolation-policy", "dedicated") or "dedicated",
+        "gpu-isolation-policy": isolation_policy,
+        "allow-time-slicing": "true" if isolation_policy == "shared" else "false",
         "authorized-viewers": form_data.get("authorized-viewers", "").strip(),
         "access-role": form_data.get("access-role", "view") or "view",
         "release-name": model_name,

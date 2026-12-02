@@ -10,14 +10,15 @@ oc get imagestreamtag cli:latest -n openshift
 
 The `pipeline` SA must have cluster-scoped `nodes` read (the `cluster-reader` ClusterRole). A namespaced `view` RoleBinding is NOT sufficient.
 
+The intake UI maps **Shared capacity is acceptable** to both `gpu-isolation-policy=shared` and `allow-time-slicing=true`. Dedicated remains the default. The advisor summary reports free dedicated GPUs separately from free shared slots and gives the policy or co-resident safety reason when it blocks.
+
 ## Advisor Reports BLOCKED
 
 Expected when the cluster lacks a free dedicated GPU, the selected isolation policy forbids sharing, or the existing GPU workloads cannot safely share the device. The default is `gpu-isolation-policy=dedicated` and `allow-time-slicing=false`. Check `gpu-advisor-summary.txt` in the shared workspace or TaskRun logs for the specific reason.
 
-Options:
-- Add GPUs
-- Lower `context-length` / `concurrency`
-- Explicitly choose `gpu-isolation-policy=shared` and `allow-time-slicing=true` to opt into time-slicing. NVIDIA time-slicing does not partition VRAM; unmanaged co-resident workloads or models that cannot start under the lower memory cap will block deployment.
+Options depend on the reported blocker:
+- If the model fits one GPU but only free time-sliced slots remain, explicitly choose shared capacity in the intake UI. The UI sets both required pipeline parameters. NVIDIA time-slicing does not partition VRAM; unmanaged co-resident workloads or models that cannot start under the lower memory cap will block deployment.
+- If the advisor reports a model memory limit, lower `context-length` / `concurrency`, use a smaller or quantized model, or add GPU memory.
 - Point `advisor-endpoint` at a remote agent that can recommend quantization
 
 ## Remote Endpoint (advisor-endpoint)

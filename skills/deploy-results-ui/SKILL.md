@@ -31,8 +31,11 @@ Build from this repo (same pattern as the Model Intake UI), then apply:
 oc new-build --binary --strategy=docker --name=benchmark-viewer -n vllm --to=benchmark-viewer:latest
 oc start-build benchmark-viewer -n vllm --from-dir=model_onboarding_pipeline/results-ui --follow
 oc apply -n vllm -f model_onboarding_pipeline/results-ui/deployment.yaml
-oc wait -n vllm --for=condition=Ready pod -l app=benchmark-viewer --timeout=180s
+oc rollout restart deployment/benchmark-viewer -n vllm
+oc rollout status deployment/benchmark-viewer -n vllm --timeout=180s
 ```
+
+The Deployment uses the mutable `:latest` ImageStream tag without an automatic image trigger. Restart it after each build so the new image is pulled; a Ready status from the previous ReplicaSet does not prove the new viewer code is running. `deploy-all.sh` already performs this restart.
 
 `./deploy-all.sh` does this in phase 5.
 

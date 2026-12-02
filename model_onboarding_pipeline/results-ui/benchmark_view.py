@@ -12,6 +12,17 @@ REPORT = "modelops-garak-benchmark-report/1"
 MANIFEST = "modelops-garak-benchmark-manifest/1"
 BENCHMARKS = ("owasp_llm_top10", "avid", "intents", "quality", "cwe")
 FILES = ("summary.json", "report.html")
+SOURCES = ("evalhub", "staged")
+PUBLIC_ERRORS = {
+    "EvalHub reader configuration is invalid.",
+    "EvalHub lookup failed.",
+    "EvalHub returned an invalid response.",
+    "Multiple EvalHub jobs match this intake.",
+    "EvalHub job provenance does not match this intake.",
+    "EvalHub job did not complete in time.",
+    "EvalHub job ended without a completed result.",
+    "EvalHub returned an invalid benchmark result.",
+}
 UID = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 PATH = re.compile(rf"^modelops/(?P<intake>{UID})/garak-benchmarks/(?P<task>{UID})/(?P<file>.+)$")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -60,6 +71,12 @@ def public_row(row, benchmark):
     if row.get("status") == "missing":
         require(set(row) == {"benchmark_id", "status"}, "A missing benchmark cannot contain results.")
         return {"benchmark_id": benchmark, "status": "missing"}
+    if row.get("status") == "evaluation_error":
+        require(set(row) == {"benchmark_id", "status", "reason"} and
+                isinstance(row["reason"], str) and 0 < len(row["reason"]) <= 256, "Invalid benchmark diagnostic.")
+        # Never show unrecognized provider messages, which may include credentials or prompts.
+        reason = row["reason"] if row["reason"] in PUBLIC_ERRORS else "The selected evaluation result could not be verified."
+        return {"benchmark_id": benchmark, "status": "evaluation_error", "reason": reason}
     require(row.get("status") == "reported" and row.get("provider_id") in ("garak", "garak-kfp"),
             "Invalid benchmark status or provider.")
     evaluation = row.get("evaluation_id")
@@ -77,8 +94,12 @@ def public_row(row, benchmark):
                 (type(value) is float and math.isfinite(value)), "Invalid benchmark metric value.")
         names.add(name)
         rendered.append({"name": name, "value": value})
-    return {"benchmark_id": benchmark, "status": "reported", "evaluation_id": evaluation,
-            "provider_id": row["provider_id"], "metrics": rendered, "artifact_uri": artifact_reference(row.get("artifact_uri"))}
+    public = {"benchmark_id": benchmark, "status": "reported", "evaluation_id": evaluation,
+              "provider_id": row["provider_id"], "metrics": rendered, "artifact_uri": artifact_reference(row.get("artifact_uri"))}
+    if "source" in row:
+        require(row["source"] in SOURCES, "Invalid benchmark result source.")
+        public["source"] = row["source"]
+    return public
 
 
 def committed_summary(client, bucket, key, match):
@@ -113,11 +134,18 @@ def committed_summary(client, bucket, key, match):
     rows = summary.get("rows")
     require(isinstance(rows, list) and len(rows) == len(scope), "Incomplete benchmark row set.")
     visible = [public_row(row, name) for row, name in zip(rows, scope)]
-    missing = any(row["status"] == "missing" for row in visible)
-    require(summary["state"] == ("evidence_gaps" if missing else "complete"), "Inconsistent benchmark report state.")
+    statuses = [row["status"] for row in visible]
+    if "evaluation_error" in statuses:
+        require(len(scope) == 1, "A diagnostic publication must describe one selected benchmark.")
+        state, label = "evaluation_error", "Evaluation error"
+    elif "missing" in statuses:
+        state, label = "evidence_gaps", "Missing result" if len(scope) == 1 else "Missing results"
+    else:
+        state, label = "complete", "Result available" if len(scope) == 1 else "Complete"
+    require(summary["state"] == state, "Inconsistent benchmark report state.")
     return {"fileType": KIND, "title": "Garak benchmark results", "model": None, "passed": None,
             "benchmarkRows": visible, "meta": [
-                {"label": "Report status", "value": "Missing results" if missing else "Complete"},
+                {"label": "Report status", "value": label},
                 {"label": "ModelCar digest", "value": digest},
                 {"label": "Intake UID", "value": match["intake"]},
                 {"label": "TaskRun UID", "value": match["task"]},

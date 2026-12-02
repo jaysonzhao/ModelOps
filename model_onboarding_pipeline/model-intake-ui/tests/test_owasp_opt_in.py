@@ -1,5 +1,4 @@
 from html.parser import HTMLParser
-from itertools import combinations
 import os
 from pathlib import Path
 import sys
@@ -17,14 +16,15 @@ from app.routes import intake
 
 
 IDS = ("owasp_llm_top10", "avid", "intents", "quality", "cwe")
-MARKER = {"garak-benchmark-ids-present": "true"}
+MARKER = {"garak-benchmark-id-present": "true"}
 ENABLED = {**MARKER, "run-garak-benchmarks": "true"}
 
 
 class BenchmarkInputs(HTMLParser):
     def __init__(self, html):
         super().__init__()
-        self.choices = {}
+        self.options = {}
+        self.reading_select = False
         self.feed(html)
 
     def handle_starttag(self, tag, attrs):
@@ -32,10 +32,16 @@ class BenchmarkInputs(HTMLParser):
         name = attrs.get("name")
         if tag == "input" and name == "run-garak-benchmarks":
             self.toggle = attrs
-        if tag == "input" and name == "garak-benchmark-ids":
-            self.choices[attrs["value"]] = attrs
-        if tag == "fieldset" and attrs.get("id") == "garak-benchmark-options":
-            self.options = attrs
+        if tag == "select":
+            self.reading_select = name == "garak-benchmark-id"
+            if self.reading_select:
+                self.select = attrs
+        if self.reading_select and tag == "option":
+            self.options[attrs["value"]] = attrs
+
+    def handle_endtag(self, tag):
+        if tag == "select":
+            self.reading_select = False
 
 
 class OptInTests(unittest.TestCase):
@@ -51,13 +57,15 @@ class OptInTests(unittest.TestCase):
         client = self.app.test_client()
         html = client.get("/intake/").get_data(as_text=True)
         form = BenchmarkInputs(html)
-        self.assertEqual(tuple(form.choices), IDS)
+        self.assertEqual(tuple(form.options), ("", *IDS))
         self.assertNotIn("checked", form.toggle)
         self.assertNotIn("disabled", form.toggle)
-        self.assertIn("disabled", form.options)
-        self.assertTrue(all("checked" not in option for option in form.choices.values()))
-        self.assertIn("Select all 5", html)
-        self.assertIn("Clear selection", html)
+        self.assertIn("disabled", form.select)
+        self.assertIn("required", form.select)
+        self.assertNotIn("multiple", form.select)
+        self.assertTrue(all("selected" not in option for option in form.options.values()))
+        self.assertNotIn("Select all 5", html)
+        self.assertIn("The evaluation runs separately", html)
         self.assertNotIn("LLM01:2025", html)
         self.assertNotIn('name="run-garak-owasp"', html)
         with patch.object(intake, "create_pipeline_run") as create, patch.object(intake, "resolve_evalhub_host", return_value=""):
@@ -68,27 +76,30 @@ class OptInTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 302)
                     params = create.call_args.args[1]
                     self.assertEqual(params["run-garak-benchmarks"], "false")
-                    self.assertEqual(params["garak-benchmark-ids"], "")
+                    self.assertEqual(params["garak-benchmark-id"], "")
+                    self.assertNotIn("garak-benchmark-ids", params)
                     self.assertNotIn("run-garak-owasp", params)
 
     def test_every_benchmark_selection_reaches_the_root_pipelinerun(self):
         client = self.app.test_client()
         with patch.object(model_requests, "custom_api") as kube, patch.object(intake, "resolve_evalhub_host", return_value=""):
             create = kube.return_value.create_namespaced_custom_object
-            for size in range(1, len(IDS) + 1):
-                for scope in combinations(IDS, size):
-                    form = MultiDict(ENABLED)
-                    form.setlist("garak-benchmark-ids", list(reversed(scope)) + [scope[0]])
-                    with self.subTest(scope=scope):
-                        self.assertEqual(client.post("/intake/submit", data=form).status_code, 302)
+            for name in IDS:
+                for field in ("garak-benchmark-id", "garak-benchmark-ids"):
+                    with self.subTest(name=name, field=field):
+                        self.assertEqual(client.post("/intake/submit", data={**ENABLED, field: name}).status_code, 302)
                         body = create.call_args.kwargs["body"]
                         self.assertEqual(body["spec"]["pipelineRef"]["name"], "model-intake-pipeline")
                         params = {item["name"]: item["value"] for item in body["spec"]["params"]}
                         self.assertEqual(params["run-garak-benchmarks"], "true")
-                        self.assertEqual(params["garak-benchmark-ids"], ",".join(scope))
+                        self.assertEqual(params["garak-benchmark-id"], name)
+                        self.assertNotIn("garak-benchmark-ids", params)
                         self.assertNotIn("run-garak-owasp", params)
                         self.assertNotIn("security-s3-bucket", params)
-            self.assertEqual(create.call_count, 31)
+            self.assertEqual(client.post("/intake/submit", data={
+                **ENABLED, "garak-benchmark-id": "avid", "garak-benchmark-ids": "avid"
+            }).status_code, 302)
+            self.assertEqual(create.call_count, 11)
 
     def test_empty_unknown_and_mixed_scopes_do_not_start_a_run(self):
         client = self.app.test_client()
@@ -100,17 +111,25 @@ class OptInTests(unittest.TestCase):
                     response = client.post("/intake/submit", data={**ENABLED, **extra})
                     self.assertEqual(response.status_code, 400)
                     self.assertIn('data-start-step="2"', response.get_data(as_text=True))
+            for data in ({"garak-benchmark-id":"avid,quality"}, {"garak-benchmark-ids":"avid,quality"},
+                         {"garak-benchmark-id":"avid", "garak-benchmark-ids":"quality"},
+                         {"garak-benchmark-id":["avid", "quality"]}, {"garak-benchmark-id":["avid", "avid"]}):
+                with self.subTest(data=data):
+                    sent = MultiDict(ENABLED)
+                    for key, value in data.items():
+                        sent.setlist(key, value if isinstance(value, list) else [value])
+                    self.assertEqual(client.post("/intake/submit", data=sent).status_code, 400)
             create.assert_not_called()
 
     def test_valid_choices_survive_an_error_in_another_field(self):
         response = self.app.test_client().post("/intake/submit", data={
-            **ENABLED, "model-id": "", "garak-benchmark-ids": "cwe,avid,avid"
+            **ENABLED, "model-id": "", "garak-benchmark-id": "cwe"
         })
         self.assertEqual(response.status_code, 400)
         form = BenchmarkInputs(response.get_data(as_text=True))
         self.assertIn("checked", form.toggle)
-        self.assertNotIn("disabled", form.options)
-        self.assertEqual([key for key, attrs in form.choices.items() if "checked" in attrs], ["avid", "cwe"])
+        self.assertNotIn("disabled", form.select)
+        self.assertEqual([key for key, attrs in form.options.items() if "selected" in attrs], ["cwe"])
 
     def test_explicit_legacy_callers(self):
         client = self.app.test_client()
@@ -172,6 +191,16 @@ class OptInTests(unittest.TestCase):
                 self.assertIn("bucket=intake-reports", html)
                 self.assertIn(">Open report</a>", html)
                 self.assertNotIn("OWASP LLM 2025 scan", html)
+            # Single-ID intake and diagnostic results remain visible if a later gate fails.
+            pr["status"] = {"conditions": [{"type":"Succeeded", "status":"False"}]}
+            old_param = pr["spec"]["params"][1]
+            pr["spec"]["params"][1] = {"name":"garak-benchmark-id", "value":"intents"}
+            task["status"]["results"][1]["value"] = "evaluation_error"
+            self.assertEqual(status()["profiles"], ["Intents (intents)"])
+            self.assertEqual(status()["uri"], uri)
+            self.assertIn("error", status()["assessment"])
+            pr["spec"]["params"][1] = old_param
+            task["status"]["results"][1]["value"] = "evidence_gaps"
             # Neither the submitted nor the resolved pipeline bucket changes the viewer destination.
             requested_bucket = pr["spec"]["params"].pop()
             pr["status"] = {"pipelineSpec": {"params": [

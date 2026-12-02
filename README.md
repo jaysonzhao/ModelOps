@@ -8,7 +8,7 @@ End-to-end LLM onboarding on OpenShift AI. The public intake entry point starts 
 2. **Publish and hand off** — Publish `quay.io/rh-demos/modelops/<model-name>:<model-version>` and a digest tag, verify the manifest digest, and write an integrity-checked promotion handoff. The ImageStream is an internal build/governance input; publication targets Quay.
 3. **Promotion (`model-intake-promotion`, namespace `vllm`)** — The dispatcher automatically creates a child PipelineRun using the digest-qualified Quay reference and the original request parameters. The run performs GPU planning, human approval, staging deployment, GuideLLM benchmarking, registry update, and optional MaaS deployment.
 
-The intake wizard offers the Garak benchmark IDs `owasp_llm_top10`, `avid`, `intents`, `quality` and `cwe`. Reporting is off by default. When enabled, the intake publishes verified, previously completed results for the selected IDs. The viewer shows missing results when the source has no record for a selection. [Benchmark reporting and source setup](model_onboarding_pipeline/garak-benchmarks/README.md)
+The intake wizard offers the Garak benchmark IDs `owasp_llm_top10`, `avid`, `intents`, `quality` and `cwe`. Reporting is off by default. When enabled, choose one ID. The reporter retrieves its previously started EvalHub job or verified staged result and publishes the outcome to S3. A missing or failed evaluation blocks promotion after the diagnostic report, sandbox teardown and image publication. [Benchmark reporting and source setup](model_onboarding_pipeline/garak-benchmarks/README.md)
 
 ## Deploy
 
@@ -23,7 +23,7 @@ Run from a host logged in to the target OpenShift cluster:
 
 The installer reads the Quay `dockerconfigjson` from `~/work/jaysonzhao-secret.yml` by default. Set `MODELOPS_EXPORT_SECRET_FILE` to use another protected local file. The installer applies the secret as `jaysonzhao-pull-secret`; the publishing destination is configured as `quay.io/rh-demos/modelops`. Keep credential files outside the repository.
 
-For a benchmark report, enable the option in the intake form and choose one or more benchmarks, or set `run-garak-benchmarks` to `"true"` and `garak-benchmark-ids` to a comma-separated selection on the root PipelineRun. The Task writes a summary, HTML report and manifest to the configured security results bucket. Existing programmatic callers can still request the separate OWASP 2025 risk assessment, and the viewer can open its historical reports. [OWASP control evidence](model_onboarding_pipeline/owasp-scan/control-evidence.md)
+For a benchmark report, enable the option in the intake form and choose one benchmark, or set `run-garak-benchmarks` to `"true"` and `garak-benchmark-id` to its exact ID on the root PipelineRun. The Task writes a summary, HTML report and manifest to the configured security results bucket. Existing programmatic callers can still request the separate OWASP 2025 risk assessment, and the viewer can open its historical reports. [OWASP control evidence](model_onboarding_pipeline/owasp-scan/control-evidence.md)
 
 ## Implementation skills
 

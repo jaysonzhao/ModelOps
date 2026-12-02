@@ -166,7 +166,7 @@ Manual alternative:
 oc create -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml
 ```
 
-`generateName` requires `oc create` (`oc apply` is rejected). The root sample run keeps `run-garak-benchmarks: 'false'`. To import completed reports, set `run-garak-benchmarks` to `'true'` and choose one or more comma-separated `garak-benchmark-ids` from `owasp_llm_top10`, `avid`, `intents`, `quality`, and `cwe`. This Task imports existing verified evaluations; it does not start a Garak evaluation. Explicit older PipelineRun clients may still use `run-garak-owasp` and `garak-owasp-profiles`. After verified ModelCar publication and handoff, the dispatcher starts `model-intake-promotion`; the approval gate remains human-controlled.
+`generateName` requires `oc create` (`oc apply` is rejected). The root sample run keeps `run-garak-benchmarks: 'false'`. To require a completed evaluation, set `run-garak-benchmarks` to `"true"` and choose one `garak-benchmark-id` from `owasp_llm_top10`, `avid`, `intents`, `quality` and `cwe`. The reporter matches a trusted EvalHub job or staged result. The verification Task checks its completion state before promotion handoff. Explicit older PipelineRun clients may still use `run-garak-owasp` and `garak-owasp-profiles`. After verified ModelCar publication and handoff, the dispatcher starts `model-intake-promotion`; the approval gate remains human-controlled.
 
 Monitor:
 

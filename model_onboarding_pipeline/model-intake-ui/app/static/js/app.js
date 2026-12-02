@@ -40,8 +40,8 @@ function initWizard() {
     wizard.addEventListener('click', (e) => {
         const nextBtn = e.target.closest('.wizard-next');
         if (nextBtn) {
-            const benchmarkToggle = steps[currentStep].querySelector('[name="run-garak-benchmarks"]');
-            if (benchmarkToggle && !benchmarkToggle.reportValidity()) return;
+            const benchmarkSelect = steps[currentStep].querySelector('[name="garak-benchmark-id"]');
+            if (benchmarkSelect && !benchmarkSelect.reportValidity()) return;
             if (currentStep < steps.length - 1) {
                 currentStep++;
                 showStep(currentStep);

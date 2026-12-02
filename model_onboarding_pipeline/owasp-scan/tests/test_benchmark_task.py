@@ -1,4 +1,5 @@
-import json
+import os
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -17,6 +18,7 @@ class BenchmarkReportWiringTests(unittest.TestCase):
 
     def test_report_selection_has_precedence_and_both_paths_default_off(self):
         self.assertEqual(self.defaults["run-garak-benchmarks"], "false")
+        self.assertEqual(self.defaults["garak-benchmark-id"], "")
         self.assertEqual(self.defaults["garak-benchmark-ids"], "")
         for old, new, enabled in [
             ("false", "false", []), ("true", "false", ["garak-owasp-scan"]),
@@ -38,20 +40,50 @@ class BenchmarkReportWiringTests(unittest.TestCase):
         node = self.nodes["garak-benchmark-reports"]
         self.assertEqual(node["taskRef"]["name"], "garak-benchmark-reports")
         self.assertEqual(node["runAfter"], ["openshift-qa-eval"])
+        self.assertEqual(node["timeout"], "70m0s")
         self.assertIn("garak-benchmark-reports", self.nodes["teardown-model"]["runAfter"])
-        self.assertNotIn("$(tasks.garak-benchmark-reports.results.", json.dumps(self.nodes))
         params = {p["name"]: p["value"] for p in node["params"]}
         self.assertEqual(set(params), {p["name"] for p in self.task["params"]})
         self.assertEqual(params["intake-uid"], "$(context.pipelineRun.uid)")
         self.assertEqual(params["model-digest"], "$(tasks.prepare-modelcar.results.internal-modelcar-digest)")
         self.assertEqual(params["benchmark-ids"], "$(params.garak-benchmark-ids)")
-        self.assertEqual(set(params), {"intake-uid", "model-digest", "benchmark-ids"})
+        self.assertEqual(params["benchmark-id"], "$(params.garak-benchmark-id)")
+        self.assertEqual(set(params), {"intake-uid", "model-digest", "benchmark-id", "benchmark-ids"})
+        task_defaults = {p["name"]: p.get("default") for p in self.task["params"]}
+        self.assertEqual(task_defaults["benchmark-id"], "")
+        self.assertEqual(task_defaults["benchmark-ids"], "")
+
+    def test_promotion_gate_checks_one_verified_result_after_cleanup(self):
+        gate = self.nodes["verify-garak-benchmark-result"]
+        self.assertEqual(gate["when"], self.nodes["garak-benchmark-reports"]["when"])
+        self.assertEqual(gate["runAfter"], ["publish-modelcar"])
+        self.assertEqual(self.nodes["publish-modelcar"]["runAfter"], ["teardown-model"])
+        handoff = self.nodes["create-promotion-handoff"]
+        self.assertIn("publish-modelcar", handoff["runAfter"])
+        self.assertIn("verify-garak-benchmark-result", handoff["runAfter"])
+        self.assertEqual(gate["params"], [{"name": "scan-state",
+                                          "value": "$(tasks.garak-benchmark-reports.results.scan-state)"}])
+        gate_task = yaml.safe_load((PIPELINE / "verify-garak-benchmark-result-task.yaml").read_text())
+        self.assertEqual(gate_task["metadata"]["name"], gate["taskRef"]["name"])
+        step, = gate_task["spec"]["steps"]
+        self.assertEqual(step["env"], [{"name": "BENCHMARK_STATE", "value": "$(params.scan-state)"}])
+        for state in ("complete", "evidence_gaps", "evaluation_error", "", "unknown"):
+            with self.subTest(state=state):
+                result = subprocess.run(["sh", "-c", step["script"]], env=dict(os.environ, BENCHMARK_STATE=state),
+                                        capture_output=True)
+                self.assertEqual(result.returncode == 0, state == "complete")
 
     def test_import_only_step_isolated_from_publisher_destination(self):
         step, = self.task["steps"]
         self.assertEqual(step["name"], "import-reports")
         self.assertIn("exec python3 /opt/modelops/benchmark_reports.py", step["script"])
         bindings = {e["name"]: e for e in step["env"]}
+        self.assertEqual(bindings["BENCHMARK_ID"]["value"], "$(params.benchmark-id)")
+        self.assertEqual(bindings["BENCHMARK_IDS"]["value"], "$(params.benchmark-ids)")
+        for suffix, key in (("URL", "url"), ("TOKEN", "token"), ("TENANT", "tenant"), ("OWNER", "owner"),
+                            ("CA", "ca.crt"), ("POLL_TIMEOUT_SECONDS", "pollTimeoutSeconds")):
+            self.assertEqual(bindings["EVALHUB_READER_" + suffix]["valueFrom"]["secretKeyRef"],
+                             {"name": "modelops-garak-evalhub-reader", "key": key, "optional": True})
         for k in ("SOURCE_ENDPOINT", "SOURCE_BUCKET", "SOURCE_ACCESS_KEY", "SOURCE_SECRET_KEY", "SOURCE_SESSION_TOKEN"):
             self.assertEqual(bindings[k]["valueFrom"]["secretKeyRef"]["name"], "modelops-garak-benchmark-source")
         expected = {

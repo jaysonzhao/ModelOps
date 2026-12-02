@@ -22,7 +22,7 @@ The pipeline:
   through passthrough NeMo rails (baseline) and once through DeBERTa input
   rails, via `POST /v1/guardrail/checks` on a live NemoGuardrails Service.
 * *Publishes selected Garak benchmark results.* The intake starts with benchmark reporting off.
-  Choose any subset of `owasp_llm_top10`, `avid`, `intents`, `quality`, and `cwe`.
+  Choose one of `owasp_llm_top10`, `avid`, `intents`, `quality`, and `cwe`.
   The report links each available result to its completed evaluation and identifies missing inputs.
 * *Advises on GPU placement*, automatically recommending (and applying) NVIDIA GPU
   time-slicing so a new model can safely co-reside on a GPU that is already in use.
@@ -69,7 +69,7 @@ dispatcher then starts a separate promotion PipelineRun in `vllm`; staging workl
   through `protectai/deberta-v3-base-prompt-injection-v2`. Halts if accuracy
   is below 0.80.
 . *OpenShift Q&A* — Scores the fixed OpenShift questions and records its own evaluation evidence.
-. *Optional Garak benchmark reports* — Validates completed results for the selected IDs and publishes a verified S3 manifest before teardown.
+. *Optional Garak benchmark reports* — Retrieves a verified result for the selected ID and publishes an S3 manifest before teardown. Promotion requires a completed result whenever this option is enabled.
 . *Teardown and publish* — Removes the sandbox deployment, then verifies the ImageStream
   digest at Quay and records a signed-by-hash handoff for promotion.
 
@@ -379,7 +379,7 @@ oc apply -f results-ui/deployment.yaml
 * **Model section:** Select Hugging Face or a supported URI source, provide the source
   identifier/URI, and confirm the model name and version.
 * Under Governance, enable Garak benchmark reporting and choose the completed results to include.
-  Select all five or a subset. The review screen lists the requested benchmark IDs.
+  Select one of the five IDs. The review screen shows the same ID sent to Tekton.
 * **GPU Advisor section:** Adjust `context-length` and `concurrency` to match your
   hardware.
 * Leave other fields at their defaults unless you need to customize.
@@ -396,11 +396,7 @@ promotion run automatically.
 Create a PipelineRun YAML (see `model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml`
 for a template) and apply it:
 
-Set `run-garak-benchmarks` to `"true"` on the root PipelineRun and supply the requested
-benchmark IDs as a comma-separated string in `garak-benchmark-ids`, for example
-`owasp_llm_top10,intents,quality`. The reporter reads completed evaluations for the
-root intake UID and ModelCar digest. See link:garak-benchmarks/README.md[benchmark result setup and verification]
-for the source bucket, input document and published files.
+Set `run-garak-benchmarks` to `"true"` and `garak-benchmark-id` to one ID such as `avid`. The reporter reads the matching EvalHub job or the verified source object for the root intake UID and ModelCar digest. See link:garak-benchmarks/README.md[setup and verification] for access, provenance and report states.
 
 Earlier OWASP PipelineRun clients can use `run-garak-owasp` and `garak-owasp-profiles`.
 See link:owasp-scan/control-evidence.md[control evidence] for that historical assessment workflow.
@@ -460,9 +456,9 @@ tkn pipelinerun logs <pipelinerun-name> -n vllm -f
 | `false`
 | Publish selected completed Garak benchmark results.
 
-| `garak-benchmark-ids`
+| `garak-benchmark-id`
 | *(empty)*
-| Any subset of `owasp_llm_top10,avid,intents,quality,cwe`.
+| One of `owasp_llm_top10`, `avid`, `intents`, `quality`, `cwe`. The previous plural parameter accepts one ID for compatibility.
 
 | `run-garak-owasp`
 | `false`

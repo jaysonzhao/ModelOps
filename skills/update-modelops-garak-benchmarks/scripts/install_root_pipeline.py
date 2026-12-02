@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 NEW = "garak-benchmark-reports"
 OLD = "garak-owasp-scan"
@@ -67,6 +68,11 @@ def main():
     parser.add_argument("checkout", type=Path)
     parser.add_argument("--apply", action="store_true", help="Persist after the server dry run succeeds.")
     args = parser.parse_args()
+    current = args.checkout / "model_onboarding_pipeline/garak-benchmarks/upgrade-benchmark-pipeline.py"
+    if current.is_file():
+        cmd = [sys.executable, str(current), args.namespace]
+        subprocess.run(cmd + (["--apply"] if args.apply else []), check=True)
+        return
     oc = ["oc", "-n", args.namespace]
     source = args.checkout / "model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipeline.yaml"
     desired = json.loads(subprocess.check_output([*oc, "create", "--dry-run=client", "-f", str(source), "-o", "json"]))

@@ -1,6 +1,5 @@
 import hashlib
 import io
-import itertools
 import json
 import os
 from pathlib import Path
@@ -11,7 +10,8 @@ from unittest.mock import patch
 
 from botocore.exceptions import ClientError
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+BASE = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(BASE / "owasp-scan"), str(BASE / "garak-benchmarks")]
 import benchmark_reports as reports
 
 
@@ -60,7 +60,7 @@ class BenchmarkReportsTest(unittest.TestCase):
         self.prefix = f"modelops/{self.root}/garak-benchmarks/{self.task}/"
         self.source, self.publisher = Store(), Store()
         self.env = {"INTAKE_UID": self.root, "TASK_UID": self.task, "MODEL_DIGEST": self.digest,
-                    "BENCHMARK_IDS": "cwe,quality", "SOURCE_BUCKET": "operator", "SOURCE_ENDPOINT": "https://source.test",
+                    "BENCHMARK_IDS": "quality", "SOURCE_BUCKET": "operator", "SOURCE_ENDPOINT": "https://source.test",
                     "SOURCE_ACCESS_KEY": "source-key", "SOURCE_SECRET_KEY": "source-secret",
                     "S3_BUCKET": "reports", "S3_ENDPOINT": "https://publish.test",
                     "AWS_ACCESS_KEY_ID": "publisher", "AWS_SECRET_ACCESS_KEY": "publisher-secret",
@@ -85,29 +85,95 @@ class BenchmarkReportsTest(unittest.TestCase):
     def stored(self, name):
         return self.publisher.data["reports", self.prefix + name]
 
-    def test_every_nonempty_selected_scope(self):
-        for size in range(1, 6):
-            for scope in itertools.combinations(reports.BENCHMARKS, size):
-                with self.subTest(scope=scope), patch.dict(os.environ, {"BENCHMARK_IDS": ",".join(reversed(scope))}):
-                    self.publisher.data.clear()
-                    self.source.reads.clear()
-                    for i, key in enumerate(scope):
-                        self.stage(key, provider_id=reports.PROVIDERS[i % 2])
+    def test_staged_source_accepts_each_singleton_id_and_preserves_zero(self):
+        for i, key in enumerate(reports.BENCHMARKS):
+            with self.subTest(key=key), patch.dict(os.environ, {"BENCHMARK_ID": key, "BENCHMARK_IDS": ""}):
+                self.publisher.data.clear()
+                self.source.reads.clear()
+                self.stage(key, provider_id=reports.PROVIDERS[i % 2])
+                reports.main()
+                summary = json.loads(self.stored("summary.json"))
+                self.assertEqual(summary["selected_benchmarks"], [key])
+                self.assertEqual(summary["provider_family"], "garak")
+                self.assertEqual(summary["state"], "complete")
+                row, = summary["rows"]
+                self.assertEqual((row["benchmark_id"], row["source"], row["status"]), (key, "staged", "reported"))
+                self.assertEqual(row["metrics"][0]["value"], 0)
+                self.assertEqual(self.source.reads, [f"modelops/{self.root}/garak-benchmarks/input/{key}.json"])
+
+    def test_evalhub_precedes_staged_results_for_all_five_ids(self):
+        for key in reports.BENCHMARKS:
+            with self.subTest(key=key), patch.dict(os.environ, {"BENCHMARK_ID": key, "BENCHMARK_IDS": key,
+                       "EVALHUB_READER_URL": "https://eval.test"}):
+                self.publisher.data.clear()
+                self.source.fail_read = "AccessDenied"
+                result = self.document(key, provider="garak-kfp" if key == "intents" else "garak")
+                with patch("evalhub_reader.read_completed_benchmark", return_value=result) as reader:
                     reports.main()
-                    summary = json.loads(self.stored("summary.json"))
-                    self.assertEqual([r["benchmark_id"] for r in summary["rows"]], list(scope))
-                    self.assertEqual(summary["selected_benchmarks"], list(scope))
-                    self.assertEqual(summary["provider_family"], "garak")
-                    self.assertEqual(summary["state"], "complete")
-                    self.assertTrue(all(r["status"] == "reported" and r["metrics"][0]["value"] == 0 for r in summary["rows"]))
-                    self.assertEqual(self.source.reads, [f"modelops/{self.root}/garak-benchmarks/input/{b}.json" for b in scope])
+                reader.assert_called_once_with(self.root, self.digest, key)
+                self.assertEqual(self.source.reads, [])
+                row, = json.loads(self.stored("summary.json"))["rows"]
+                self.assertEqual(row["source"], "evalhub")
+                self.assertEqual(row["evaluation_id"], result["evaluation_id"])
+                self.assertEqual(row["provider_id"], result["provider_id"])
+                self.assertEqual(row["metrics"], [{"name": "returned metric", "value": 0}])
+                self.assertIn(b"evalhub / ", self.stored("report.html"))
+
+    def test_definitive_no_matching_job_allows_staged_singleton(self):
+        with patch.dict(os.environ, {"EVALHUB_READER_URL": "https://eval.test"}), \
+             patch("evalhub_reader.read_completed_benchmark", return_value=None):
+            reports.main()
+            self.assertEqual(json.loads(self.stored("summary.json"))["state"], "evidence_gaps")
+            self.publisher.data.clear()
+            self.stage("quality")
+            reports.main()
+            self.assertEqual(json.loads(self.stored("summary.json"))["rows"][0]["source"], "staged")
+
+    def test_evalhub_errors_publish_verified_diagnostic_without_using_staged_data(self):
+        from evalhub_reader import EvaluationReadError, ERROR_REASONS
+
+        self.stage("quality")
+        for reason in ERROR_REASONS:
+            with self.subTest(reason=reason), patch.dict(os.environ, {"EVALHUB_READER_URL": "https://eval.test"}), \
+                 patch("evalhub_reader.read_completed_benchmark", side_effect=EvaluationReadError(reason)):
+                self.publisher.data.clear()
+                reports.main()
+                self.assertFalse(self.source.reads)
+                self.assertEqual((self.work / "state").read_text(), "evaluation_error")
+                self.assertTrue((self.work / "uri").read_text().endswith("/manifest.json"))
+                manifest = json.loads(self.stored("manifest.json"))
+                self.assertEqual(manifest["state"], "evaluation_error")
+                row, = json.loads(self.stored("summary.json"))["rows"]
+                self.assertEqual(row, {"benchmark_id": "quality", "status": "evaluation_error", "reason": reason})
+                self.assertIn(reason.encode(), self.stored("report.html"))
+                self.assertTrue(self.publisher.writes[-1].endswith("manifest.json"))
+
+    def test_remote_identity_or_non_numeric_metric_never_creates_measurement(self):
+        for changed in ({"intake_uid": "wrong"}, {"benchmark_id": "avid"}, {"metrics": [{"name": "accuracy", "value": None}]}):
+            doc = dict(self.document("quality"), **changed)
+            with self.subTest(fields=list(changed)), patch.dict(os.environ, {"EVALHUB_READER_URL": "https://eval.test"}), \
+                 patch("evalhub_reader.read_completed_benchmark", return_value=doc):
+                self.publisher.data.clear()
+                reports.main()
+                self.assertEqual(json.loads(self.stored("summary.json"))["rows"], [
+                    {"benchmark_id": "quality", "status": "evaluation_error", "reason": "EvalHub returned an invalid benchmark result."}])
+                self.assertFalse(self.source.reads)
+
+    def test_partial_reader_configuration_yields_diagnostic_before_staging(self):
+        self.stage("quality")
+        with patch.dict(os.environ, {"EVALHUB_READER_TOKEN": "test-token-value"}):
+            reports.main()
+        summary = json.loads(self.stored("summary.json"))
+        self.assertEqual(summary["state"], "evaluation_error")
+        self.assertEqual(summary["rows"][0]["reason"], "EvalHub reader configuration is invalid.")
+        self.assertFalse(self.source.reads)
+        self.assertNotIn(b"test-token-value", b"".join(self.publisher.data.values()))
 
     def test_missing_rows_and_manifest_uploaded_last(self):
-        self.stage("cwe", provider_id="garak-kfp")
         reports.main()
         summary = json.loads(self.stored("summary.json"))
         self.assertEqual(summary["rows"][0], {"benchmark_id": "quality", "status": "missing"})
-        self.assertEqual(summary["rows"][1]["provider_id"], "garak-kfp")
+        self.assertEqual(len(summary["rows"]), 1)
         self.assertEqual(summary["state"], "evidence_gaps")
         self.assertEqual((self.work / "state").read_text(), "evidence_gaps")
         self.assertEqual((self.work / "uri").read_text(), "s3://reports/" + self.prefix + "manifest.json")
@@ -125,7 +191,7 @@ class BenchmarkReportsTest(unittest.TestCase):
     def test_unconfigured_source_produces_gaps_without_input_read(self):
         with patch.dict(os.environ, {k: "" for k in self.env if k.startswith("SOURCE_")}):
             reports.main()
-        self.assertEqual([r["status"] for r in json.loads(self.stored("summary.json"))["rows"]], ["missing", "missing"])
+        self.assertEqual([r["status"] for r in json.loads(self.stored("summary.json"))["rows"]], ["missing"])
         self.assertEqual(self.source.reads, [])
 
     def test_source_denial_wrong_bucket_and_invalid_document_do_not_publish(self):
@@ -156,9 +222,13 @@ class BenchmarkReportsTest(unittest.TestCase):
             self.source.data["operator", f"modelops/{self.root}/garak-benchmarks/input/quality.json"] = data
             with self.assertRaises(reports.ReportError):
                 reports.main()
-        for invalid in ("", "custom", "quality,quality", "LLM09:2025", "../quality", "avid,"):
+        for invalid in ("", "custom", "quality,cwe", "quality,quality", "LLM09:2025", "../quality", "avid,"):
             with self.assertRaises(reports.ReportError):
-                reports.selected_benchmarks(invalid)
+                reports.selected_benchmark(invalid)
+        with self.assertRaisesRegex(reports.ReportError, "Conflicting benchmark"):
+            reports.selected_benchmark("quality", "avid")
+        self.assertEqual(reports.selected_benchmark("", "quality"), "quality")
+        self.assertEqual(reports.selected_benchmark("quality", "quality"), "quality")
         with self.assertRaises(reports.ReportError):
             reports.reported_row(json.dumps(self.document("avid")).encode(), self.root, self.digest, "quality")
         self.assertFalse(self.publisher.writes)

@@ -3,14 +3,18 @@ kind: Task
 metadata:
   name: garak-benchmark-reports
 spec:
-  description: Read completed records for selected benchmarks and publish a digest-bound report to S3.
+  description: Read the selected completed evaluation and publish a digest-bound report to S3.
   params:
   - name: intake-uid
     type: string
   - name: model-digest
     type: string
+  - name: benchmark-id
+    type: string
+    default: ''
   - name: benchmark-ids
     type: string
+    default: ''
   results:
   - name: report-uri
     type: string
@@ -26,8 +30,28 @@ spec:
       value: $(context.taskRun.uid)
     - name: MODEL_DIGEST
       value: $(params.model-digest)
+    - name: BENCHMARK_ID
+      value: $(params.benchmark-id)
     - name: BENCHMARK_IDS
       value: $(params.benchmark-ids)
+    - name: EVALHUB_READER_URL
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-evalhub-reader, key: url, optional: true}
+    - name: EVALHUB_READER_TOKEN
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-evalhub-reader, key: token, optional: true}
+    - name: EVALHUB_READER_TENANT
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-evalhub-reader, key: tenant, optional: true}
+    - name: EVALHUB_READER_OWNER
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-evalhub-reader, key: owner, optional: true}
+    - name: EVALHUB_READER_CA
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-evalhub-reader, key: ca.crt, optional: true}
+    - name: EVALHUB_READER_POLL_TIMEOUT_SECONDS
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-evalhub-reader, key: pollTimeoutSeconds, optional: true}
     - name: SOURCE_BUCKET
       valueFrom:
         secretKeyRef: {name: modelops-garak-benchmark-source, key: bucket, optional: true}

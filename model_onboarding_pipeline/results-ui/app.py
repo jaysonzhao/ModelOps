@@ -1101,6 +1101,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         }
         .badge-garak { background: #fdf2f8; color: #be185d; }
         .badge-garak-owasp-2025, .badge-garak-benchmarks { background: #e0f2fe; color: #075985; }
+        .meta-table td { overflow-wrap: anywhere; }
         .owasp-report { overflow-x: auto; }
         .owasp-report td { vertical-align: top; overflow-wrap: anywhere; }
         .owasp-report small { display: block; color: var(--muted); }
@@ -1277,12 +1278,16 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 if (row.status === 'missing') {
                     return `<tr><td>${esc(row.benchmark_id)}</td><td>Missing result</td><td>—</td><td>—</td></tr>`;
                 }
+                if (row.status === 'evaluation_error') {
+                    return `<tr><td>${esc(row.benchmark_id)}</td><td>Evaluation error</td><td>—</td><td>${esc(row.reason)}</td></tr>`;
+                }
+                const source = {evalhub: 'Registered EvalHub job', staged: 'Staged evidence'}[row.source];
                 const metrics = row.metrics.map(metric =>
                     `<div>${esc(metric.name)}: ${esc(metric.value)}</div>`).join('');
                 return `<tr><td>${esc(row.benchmark_id)}</td><td>Reported</td><td>${metrics}</td>
-                    <td>${esc(row.provider_id)} · ${esc(row.evaluation_id)}<small>${esc(row.artifact_uri)}</small></td></tr>`;
+                    <td>${source ? `<strong>${source}</strong><br>` : ''}${esc(row.provider_id)} · ${esc(row.evaluation_id)}<small>${esc(row.artifact_uri)}</small></td></tr>`;
             }).join('');
-            return `<section class="card owasp-report"><h3>Selected benchmarks</h3>
+            return `<section class="card owasp-report"><h3>${rows.length === 1 ? 'Selected benchmark' : 'Selected benchmarks'}</h3>
                 <table aria-label="Garak benchmark results"><thead><tr><th>Benchmark</th><th>Status</th>
                 <th>Reported metrics</th><th>Evaluation and evidence</th></tr></thead><tbody>${body}</tbody></table></section>`;
         }

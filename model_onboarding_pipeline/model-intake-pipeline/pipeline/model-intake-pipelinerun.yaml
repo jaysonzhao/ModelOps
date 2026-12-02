@@ -48,10 +48,8 @@ spec:
     value: redhat-ods-applications
   - name: run-garak-benchmarks
     value: 'false'
-  - name: garak-benchmark-ids
+  - name: garak-benchmark-id
     value: ''
-  - name: severity-threshold
-    value: block
   - name: guardrail-benchmarks
     value: prompt_injection
   - name: guardrail-nemo-config

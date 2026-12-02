@@ -210,11 +210,15 @@ spec:
   - name: run-garak-benchmarks
     type: string
     default: 'false'
-    description: Import the completed Garak benchmark reports selected for this intake.
+    description: Collect the completed Garak evaluation for the single selected benchmark.
+  - name: garak-benchmark-id
+    type: string
+    default: ''
+    description: Single Garak catalog benchmark ID selected for this intake.
   - name: garak-benchmark-ids
     type: string
     default: ''
-    description: Comma-separated benchmark report IDs selected in the intake form.
+    description: Compatibility alias for one benchmark ID.
   - name: run-garak-owasp
     type: string
     default: 'false'
@@ -779,12 +783,14 @@ spec:
       - 'true'
     taskRef:
       name: garak-benchmark-reports
-    timeout: 15m0s
+    timeout: 70m0s
     params:
     - name: intake-uid
       value: $(context.pipelineRun.uid)
     - name: model-digest
       value: $(tasks.prepare-modelcar.results.internal-modelcar-digest)
+    - name: benchmark-id
+      value: $(params.garak-benchmark-id)
     - name: benchmark-ids
       value: $(params.garak-benchmark-ids)
   - name: teardown-model
@@ -831,12 +837,26 @@ spec:
     - name: shared-workspace
       workspace: shared-workspace
       subPath: requests/$(context.pipelineRun.uid)
+  - name: verify-garak-benchmark-result
+    runAfter:
+    - publish-modelcar
+    when:
+    - input: $(params.run-garak-benchmarks)
+      operator: in
+      values:
+      - 'true'
+    taskRef:
+      name: verify-garak-benchmark-result
+    params:
+    - name: scan-state
+      value: $(tasks.garak-benchmark-reports.results.scan-state)
   - name: create-promotion-handoff
     taskRef:
       kind: Task
       name: create-promotion-handoff
     runAfter:
     - publish-modelcar
+    - verify-garak-benchmark-result
     params:
     - name: intake-uid
       value: $(context.pipelineRun.uid)

@@ -201,25 +201,20 @@
         <div class="form-group">
             <label><input type="checkbox" name="run-garak-benchmarks" value="true"
                 aria-describedby="garak-benchmark-hint" {% if defaults.get('run-garak-benchmarks') == 'true' %}checked{% endif %}>
-                Garak benchmark reports</label>
-            <p id="garak-benchmark-hint" class="form-hint">Import completed provider reports for this model and request. Choose the benchmark views to publish. Availability depends on the installed provider and the reports it supplies.</p>
-            <input type="hidden" name="garak-benchmark-ids-present" value="true">
-            <fieldset id="garak-benchmark-options" {% if defaults.get('run-garak-benchmarks') != 'true' %}disabled{% endif %}>
-                <legend>Benchmark views</legend>
-                <div class="benchmark-actions">
-                    <button type="button" class="btn btn-outline btn-sm" id="benchmark-select-all">Select all 5</button>
-                    <button type="button" class="btn btn-outline btn-sm" id="benchmark-clear">Clear selection</button>
-                </div>
-                <div class="benchmark-choices">
-                {% for id, label in benchmarks.items() %}
-                    <label class="benchmark-choice">
-                        <input type="checkbox" name="garak-benchmark-ids" value="{{ id }}"
-                            data-label="{{ label }}" {% if id in defaults.get('garak-benchmark-ids', []) %}checked{% endif %}>
-                        {{ label }} <code>{{ id }}</code>
-                    </label>
-                {% endfor %}
-                </div>
-            </fieldset>
+                Garak benchmark report</label>
+            <p id="garak-benchmark-hint" class="form-hint">Tekton reads the matching registered EvalHub job or staged result and uploads a report to S3. The evaluation runs separately.</p>
+            <input type="hidden" name="garak-benchmark-id-present" value="true">
+            <div class="garak-benchmark-field">
+                <label for="garak-benchmark-id">Benchmark ID</label>
+                <select id="garak-benchmark-id" name="garak-benchmark-id" required aria-describedby="garak-benchmark-hint"
+                    {% if 'garak-benchmark-id' in error_fields %}aria-invalid="true"{% endif %}
+                    {% if defaults.get('run-garak-benchmarks') != 'true' %}disabled{% endif %}>
+                    <option value="">Choose one benchmark</option>
+                    {% for id, label in benchmarks.items() %}
+                    <option value="{{ id }}" {% if id == defaults.get('garak-benchmark-id') %}selected{% endif %}>{{ label }} · {{ id }}</option>
+                    {% endfor %}
+                </select>
+            </div>
         </div>
 
         <h3 style="margin-bottom:12px;font-size:15px">Promotion Environments</h3>
@@ -291,8 +286,8 @@
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Lifecycle Profile</td><td id="review-profile">{{ defaults.get('lifecycle-profile') or '—' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Promotion Path</td><td id="review-promotions">{{ defaults.get('sandbox-namespace', 'vllm') }} → {{ defaults.get('promotion-namespace-0', 'vllm-staging') }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Access</td><td id="review-access">{{ defaults.get('authorized-viewers') or '(not set)' }}</td></tr>
-                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Garak benchmark reports</td><td id="review-benchmarks">{{ 'Requested' if defaults.get('run-garak-benchmarks') == 'true' else 'Off' }}</td></tr>
-                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Benchmark views</td><td id="review-benchmark-ids">—</td></tr>
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Garak benchmark report</td><td id="review-benchmarks">{{ 'Requested' if defaults.get('run-garak-benchmarks') == 'true' else 'Off' }}</td></tr>
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Benchmark ID</td><td id="review-benchmark-id">—</td></tr>
                 </table>
             </div>
         </div>
@@ -426,7 +421,7 @@
     const profileEl = document.querySelector('[name="lifecycle-profile"]');
     const accessEl = document.querySelector('[name="authorized-viewers"]');
     const benchmarkToggle = document.querySelector('[name="run-garak-benchmarks"]');
-    const benchmarkChoices = Array.from(document.querySelectorAll('[name="garak-benchmark-ids"]'));
+    const benchmarkSelect = document.getElementById('garak-benchmark-id');
 
     function setText(id, value) {
         const node = document.getElementById(id);
@@ -447,15 +442,10 @@
             setText('review-profile', profileEl.options[profileEl.selectedIndex].text);
         }
         setText('review-access', (accessEl && accessEl.value) || '(not set)');
-        document.getElementById('garak-benchmark-options').disabled = !benchmarkToggle.checked;
-        const selectedBenchmarks = benchmarkChoices.filter(function (node) { return node.checked; })
-            .map(function (node) { return node.dataset.label; });
-        benchmarkToggle.setCustomValidity(benchmarkToggle.checked && !selectedBenchmarks.length
-            ? 'Select at least one benchmark or turn Garak benchmark reports off.' : '');
+        benchmarkSelect.disabled = !benchmarkToggle.checked;
         setText('review-benchmarks', benchmarkToggle.checked ? 'Requested' : 'Off');
-        setText('review-benchmark-ids', benchmarkToggle.checked
-            ? (selectedBenchmarks.length ? selectedBenchmarks.join(', ') : 'Select at least one benchmark')
-            : 'Off');
+        setText('review-benchmark-id', benchmarkToggle.checked
+            ? (benchmarkSelect.value || 'Choose one benchmark') : 'Off');
 
         const promos = [];
         const sandbox = document.querySelector('[name="sandbox-namespace"]');
@@ -467,12 +457,6 @@
         setText('review-promotions', promos.join(' → '));
     }
 
-    for (const [id, value] of [['benchmark-select-all', true], ['benchmark-clear', false]]) {
-        document.getElementById(id).addEventListener('click', () => {
-            benchmarkChoices.forEach(node => { node.checked = value; });
-            updateReview();
-        });
-    }
     window.updateIntakeReview = updateReview;
     document.querySelectorAll('.wizard-form input, .wizard-form select, .wizard-form textarea').forEach(function (node) {
         node.addEventListener('input', updateReview);

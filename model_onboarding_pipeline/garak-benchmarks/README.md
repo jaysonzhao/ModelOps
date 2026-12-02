@@ -1,6 +1,53 @@
-# Publish completed Garak benchmark results
+# Publish one Garak benchmark result per intake
 
-Use the intake's optional Garak benchmark report to review completed EvalHub results for a specific intake and model digest. The wizard offers five choices and starts with reporting off. An operator stages verified measurements from the original evaluations. The reporter reads those records and publishes the selected results to S3. It makes no model or EvalHub evaluation requests.
+The default-off intake accepts exactly one of `owasp_llm_top10`, `avid`, `intents`, `quality` or `cwe`. The root Pipeline uses the same lookup and gate for each choice. A trusted evaluation owner runs the job independently. This Task reads existing job status and measurements, writes the report to S3, and exposes the result to the promotion gate. It issues no requests to the target model and does not submit, cancel or rerun EvalHub jobs. The historical OWASP risk scanner remains separate from this selection.
+
+The reference uses one benchmark ID, persists evidence, then evaluates the gate. Its example runs `quick` and uses an attack-success-rate threshold. This patch keeps the five requested catalog IDs and requires a completed, attributable measurement. Interpret the original named metric on its own scale. [Reference pipeline](https://github.com/molasun/ai_model_governance_flow/blob/dd33dffdc6b080a2d953f28d091140efdabcf4e3/pipeline/70-garak-security/README.md#L130-L164)
+
+## Select one ID
+
+```yaml
+- name: run-garak-benchmarks
+  value: "true"
+- name: garak-benchmark-id
+  value: quality
+```
+
+The older `garak-benchmark-ids` parameter accepts a singleton for existing clients. Use the singular parameter for new runs. Multiple IDs, unknown IDs and conflicting aliases are rejected. The viewer can still open previously published reports containing several benchmark rows.
+
+## Configure the EvalHub reader
+
+Install the namespace-owned optional Secret `modelops-garak-evalhub-reader` in the root PipelineRun project. The Task reads the following keys.
+
+| Key | Value |
+|---|---|
+| `url` | HTTPS origin of the trusted EvalHub service or Route |
+| `tenant` | EvalHub tenant in which the job was registered |
+| `owner` | Exact trusted evaluation producer identity recorded in `resource.owner` |
+| `token` | Reader bearer token authorized for that tenant's job API |
+| `ca.crt` | Optional PEM CA certificate for an internal service or private Route |
+| `pollTimeoutSeconds` | Optional wait for a matching job already in progress. Integer from 1 to 3600 seconds, default 1800. |
+
+Provision the Secret using a protected directory containing only the configured keys, one raw value per file. The bucket writer and EvalHub reader have separate credentials.
+
+```bash
+oc -n "$PIPELINE_NS" create secret generic modelops-garak-evalhub-reader \
+  --from-file="$PROTECTED_EVALHUB_READER_DIRECTORY"
+```
+
+The independent producer must verify the deployed ModelCar and bind its job to this root PipelineRun. The reporter searches by the single tag `modelops-<intake_uid>-<benchmark_id>` and the configured owner, then verifies the original job detail, including its tenant, owner, single benchmark ID and provider. The job's top-level `custom` map must contain the root UID and full prepared digest. These fields are part of the EvalHub evaluation configuration. They are not Kubernetes labels. The following example illustrates the fields for a Quality evaluation. Use the actual UID and immutable digest from the corresponding deployment.
+
+```json
+{
+  "tags": ["modelops-00000000-0000-4000-8000-000000000001-quality"],
+  "custom": {
+    "modelops_intake_uid": "00000000-0000-4000-8000-000000000001",
+    "modelops_model_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  }
+}
+```
+
+The reporter checks an already running matching job until completion or the configured deadline. The root task allows 70 minutes by default. A custom Task or PipelineRun timeout can shorten that interval. Put the binding on the job before the initial lookup. Zero matches or an unconfigured reader allows fallback to the pre-existing protected S3 evidence source. Authentication failures, duplicate candidates, failed jobs and binding errors produce an evaluation error. They cannot be masked by an older staged result. [EvalHub job API](https://eval-hub.github.io/eval-hub/) · [EvalHub result semantics](https://eval-hub.github.io/guides/results-and-scoring/)
 
 ## Check the provider catalog
 
@@ -25,17 +72,15 @@ evalhub providers describe garak-kfp
 
 The report accepts the five exact IDs above. The upstream ID is `owasp_llm_top10`. Some product documentation examples spell it `owasp_llm_top_10`. The bundled normalizer requires the same exact ID in the verified binding and original EvalHub result and rejects that alternate spelling. Check the installed provider catalog when the names differ. Keep the original job export intact. For intent-based assessment, retain the actual provider identity in the imported record. [OpenShift AI 3.5 provider discovery and intent assessment](https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/3.5/pdf/evaluating_ai_systems/Red_Hat_OpenShift_AI_Self-Managed-3.5-Evaluating_AI_systems-en-US.pdf) · [Pinned Garak 0.15.0 taxonomy](https://github.com/NVIDIA/garak/blob/bf6a971312c0a8871be908be64335b3eca4e885b/garak/data/tags.misp.tsv#L1-L10)
 
-## Interpret the two report types
-
-The wizard uses the benchmark-results path. Programmatic callers can opt in on a root PipelineRun by setting the string parameter `run-garak-benchmarks` to `"true"` and `garak-benchmark-ids` to a comma-separated selection. For example, `avid,quality` requests the completed results for those two IDs.
+## Destination and deployment
 
 The reporter and viewer use the security results bucket configured in the namespace's `s3-creds` Secret. Set `S3_SECURITY_BUCKET` and, for a custom S3 service, `S3_ENDPOINT_URL`. The reporter authenticates with the separate namespace Secret `scan-s3-credentials`, using `accessKeyId`, `secretAccessKey` and an optional `sessionToken`. Its writer needs conditional object writes and readback in the output prefix. The PipelineRun request selects benchmarks. The namespace administrator configures their source and destination.
 
 The viewer can also open existing OWASP 2025 reports. Explicit PipelineRun callers using `run-garak-owasp` and `garak-owasp-profiles` keep the risk-specific path. That report consumes controls bound to the intake and model and shows native factual Garak results for LLM09. A benchmark score alone cannot establish a signed ModelCar digest, an enforced output-token ceiling, or the outcome of a tool-permission review. [OWASP evidence instructions](../owasp-scan/control-evidence.md)
 
-## Configure the source
+## Configure the optional staged result source
 
-The Task reads completed results from the operator-managed Secret `modelops-garak-benchmark-source` in the root PipelineRun namespace. Set the required keys `bucket`, `accessKeyId` and `secretAccessKey`. Use `endpoint` for a custom S3 endpoint and `sessionToken` for temporary credentials. The configured reader needs access to the input objects. For AWS S3, permission to list the relevant prefix allows S3 to distinguish a missing object (404) from access denied (403). Give the separate verifier identity permission to write the input objects.
+The Task uses the S3 reader configured in the operator-managed Secret `modelops-garak-benchmark-source` in the root PipelineRun namespace. Set the required keys `bucket`, `accessKeyId` and `secretAccessKey`. Use `endpoint` for a custom S3 endpoint and `sessionToken` for temporary credentials. The configured reader needs access to the input objects. For AWS S3, permission to list the relevant prefix allows S3 to distinguish a missing object (404) from access denied (403). Give the separate verifier identity permission to write the input objects.
 
 For example, provision the Secret from a protected directory containing one file per key, with each file named exactly as the key. The directory must contain only the intended Secret keys. Configure it before starting intakes.
 
@@ -46,7 +91,7 @@ oc -n "$PIPELINE_NS" create secret generic modelops-garak-benchmark-source \
   --from-file="$SOURCE_KEYS_DIR"
 ```
 
-The install script builds and installs the reporter Task in the selected project. Apply the updated root Pipeline spec with the site's existing defaults and deploy the updated intake and viewer using the deployment procedure in the bundle. For an existing prebuilt reporter image, set `GARAK_BENCHMARK_REPORTER_IMAGE` to its digest-pinned pullspec and run the installer without `--build`.
+The install script builds the reporter image and installs both reporting and promotion verification Tasks in the selected project. Use `python3 model_onboarding_pipeline/garak-benchmarks/upgrade-benchmark-pipeline.py "$PIPELINE_NS" --apply` to update the root Pipeline with its existing site settings and deploy the updated intake and viewer using the deployment procedure in the bundle. For an existing prebuilt reporter image, set `GARAK_BENCHMARK_REPORTER_IMAGE` to its digest-pinned pullspec and run the installer without `--build`.
 
 ```bash
 PIPELINE_NS="$PIPELINE_NS" bash model_onboarding_pipeline/garak-benchmarks/install-reporter.sh --build
@@ -54,7 +99,7 @@ PIPELINE_NS="$PIPELINE_NS" bash model_onboarding_pipeline/garak-benchmarks/insta
 
 ## Stage a completed result
 
-Arrange for the verifier to stage one document per selected benchmark before the reporter Task starts. Read the UID from the **root intake PipelineRun**, and the digest from its successful `prepare-modelcar` TaskRun. Check that the completed evaluation and its model/deployment provenance belong to this intake and exact digest. Simply relabeling an earlier evaluation with a new UID cannot establish that association.
+For S3 fallback, stage one verified document for the selected benchmark before the reporter Task starts. Read the UID from the **root intake PipelineRun**, and the digest from its successful `prepare-modelcar` TaskRun. Check that the completed evaluation and its model/deployment provenance belong to this intake and exact digest. Simply relabeling an earlier evaluation with a new UID cannot establish that association.
 
 ```bash
 RUN_NAME='<root intake PipelineRun>'
@@ -112,4 +157,12 @@ oc -n "$PIPELINE_NS" get taskruns.tekton.dev \
   -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="Succeeded")].status}{"\t"}{.status.results[?(@.name=="scan-state")].value}{"\t"}{.status.results[?(@.name=="report-uri")].value}{"\n"}{end}'
 ```
 
-The `report-uri` is the S3 URI of `manifest.json`. The output store must support conditional `PutObject` with `If-None-Match: *` and readback. The reporter verifies the size and hash of `summary.json` and `report.html`, then publishes the manifest last under `modelops/<root intake UID>/garak-benchmarks/<reporter TaskRun UID>/`. A retry accepts identical stored bytes. Changed contents require a new TaskRun. A complete result set gives `complete`. A report with missing results gives `evidence_gaps`. Open the report from the intake detail view to check each selected benchmark's status and original artifact.
+The `report-uri` is the S3 URI of `manifest.json`. The output store must support conditional `PutObject` with `If-None-Match: *` and readback. The reporter verifies the size and hash of `summary.json` and `report.html`, then publishes the manifest last under `modelops/<root intake UID>/garak-benchmarks/<reporter TaskRun UID>/`. A retry accepts identical stored bytes. Changed contents require a new TaskRun. Open the report from the intake detail view. The verification Task runs after sandbox teardown and ModelCar publication, before promotion handoff.
+
+| `scan-state` | Evidence and promotion decision |
+|---|---|
+| `complete` | The selected result has verified provider metrics. Handoff may proceed. |
+| `evidence_gaps` | Neither source provided the selected result. The missing-result report is published, and the gate blocks handoff. |
+| `evaluation_error` | Lookup or verification of the provider evaluation failed. The diagnostic report is published, and the gate blocks handoff. |
+
+Access denied on staged input, malformed staged evidence, or an S3 output error fails the reporting Task immediately. Those failures can occur before any manifest exists. Previously completed PipelineRuns and reports remain historical records. Use a new intake to exercise the patched workflow.

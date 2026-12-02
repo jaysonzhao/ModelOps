@@ -81,6 +81,35 @@ class BenchmarkViewTests(unittest.TestCase):
             self.assertEqual(reported["evaluation_id"], "job/234")
             self.assertNotIn("Private rendering fixture", response.get_data(as_text=True))
 
+    def test_single_provider_evaluation_and_staged_sources(self):
+        for benchmark in benchmark_view.BENCHMARKS:
+            for source in ("evalhub", "staged"):
+                self.publication([benchmark], reported=[benchmark],
+                                 change_summary=lambda s: s["rows"][0].update(source=source))
+                row = self.get().json["benchmarkRows"][0]
+                self.assertEqual((row["benchmark_id"], row["evaluation_id"], row["source"]), (benchmark, "job/234", source))
+                self.assertEqual(row["metrics"][0]["value"], 0)
+        self.publication(["intents"], reported=["intents"], change_summary=lambda s: s["rows"][0].update(source="user-html"))
+        self.assertEqual(self.get().status_code, 400)
+
+    def test_evaluation_diagnostic_cannot_display_scores_or_private_messages(self):
+        def diagnostic(summary):
+            summary.update(state="evaluation_error", rows=[{"benchmark_id": "intents", "status": "evaluation_error", "reason": reason}])
+        for reason in (*benchmark_view.PUBLIC_ERRORS, "secret-response-content"):
+            self.publication(["intents"], change_summary=diagnostic, change_manifest=lambda m: m.update(state="evaluation_error"))
+            payload = self.get().json
+            row = payload["benchmarkRows"][0]
+            self.assertEqual(row["status"], "evaluation_error")
+            self.assertNotIn("metrics", row)
+            self.assertEqual(row["reason"], reason if reason in benchmark_view.PUBLIC_ERRORS else
+                             "The selected evaluation result could not be verified.")
+            self.assertNotIn("secret-response-content", str(payload))
+        self.publication(["intents"], change_summary=diagnostic)
+        self.assertEqual(self.get().status_code, 400)
+        self.publication(["intents"], change_summary=lambda s: (diagnostic(s), s["rows"][0].update(metrics=[])),
+                         change_manifest=lambda m: m.update(state="evaluation_error"))
+        self.assertEqual(self.get().status_code, 400)
+
     def test_only_committed_siblings_visible_in_security_bucket(self):
         self.publication(["cwe"])
         private = "native/report.jsonl"

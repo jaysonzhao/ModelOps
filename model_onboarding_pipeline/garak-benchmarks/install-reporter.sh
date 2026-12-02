@@ -3,13 +3,14 @@ set -euo pipefail
 ns="${PIPELINE_NS:-vllm}"
 here="$(cd "$(dirname "$0")" && pwd)"
 stream=modelops-garak-benchmark-reporter
-task="$here/../model-intake-pipeline/pipeline/garak-benchmark-reports-task.yaml"
+definitions="$here/../model-intake-pipeline/pipeline"
 image="${GARAK_BENCHMARK_REPORTER_IMAGE:-}"
 
 if [[ "$#" == 1 && "$1" == --build ]]; then
   context="$(mktemp -d)"
   trap 'rm -rf "$context"' EXIT
-  cp "$here/Dockerfile" "$here/../owasp-scan/benchmark_reports.py" "$context/"
+  cp "$here/Dockerfile" "$here/../owasp-scan/benchmark_reports.py" \
+    "$here/evalhub_reader.py" "$here/normalize_evalhub_result.py" "$context/"
   if ! oc -n "$ns" get bc "$stream" >/dev/null 2>&1; then
     oc -n "$ns" new-build --name="$stream" --strategy=docker --binary --to="$stream:v1"
   fi
@@ -41,16 +42,22 @@ if [[ ! "$image" =~ ^[a-zA-Z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 
-oc -n "$ns" create --dry-run=client -f "$task" -o json |
-  python3 -c '
+install_task() {
+  local name="$1" step="$2" installed
+  oc -n "$ns" create --dry-run=client -f "$definitions/$name-task.yaml" -o json |
+    python3 -c '
 import json, sys
 task = json.load(sys.stdin)
-steps = task["spec"]["steps"]
-if [s["name"] for s in steps] != ["import-reports"]:
-    raise SystemExit("Unexpected benchmark report Task steps.")
-steps[0]["image"] = sys.argv[1]
+name, step, image = sys.argv[1:]
+if task["metadata"]["name"] != name or [s["name"] for s in task["spec"]["steps"]] != [step]:
+    raise SystemExit("Unexpected Task name or steps for " + name)
+task["spec"]["steps"][0]["image"] = image
 json.dump(task, sys.stdout)
-' "$image" | oc -n "$ns" apply -f -
-installed="$(oc -n "$ns" get task garak-benchmark-reports -o jsonpath='{.spec.steps[?(@.name=="import-reports")].image}')"
-[[ "$installed" == "$image" ]] || { echo "Installed report Task image differs from $image." >&2; exit 1; }
-echo "Installed garak-benchmark-reports using $image"
+' "$name" "$step" "$image" | oc -n "$ns" apply -f -
+  installed="$(oc -n "$ns" get task "$name" -o "jsonpath={.spec.steps[?(@.name==\"$step\")].image}")"
+  [[ "$installed" == "$image" ]] || { echo "Installed $name image differs from $image." >&2; return 1; }
+  echo "Installed $name using $image"
+}
+
+install_task verify-garak-benchmark-result verify
+install_task garak-benchmark-reports import-reports

@@ -65,10 +65,8 @@ spec:
     value: redhat-ods-applications
   - name: run-garak-benchmarks
     value: 'false'
-  - name: garak-benchmark-ids
+  - name: garak-benchmark-id
     value: ''
-  - name: severity-threshold
-    value: block
   - name: evalhub-url
     value: evalhub-redhat-ods-applications.apps.cluster-fz7vw.fz7vw.sandbox5177.opentlc.com
   - name: tenant-ns

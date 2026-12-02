@@ -1,0 +1,151 @@
+import copy
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+path = Path(__file__).resolve().parents[1] / "upgrade-benchmark-pipeline.py"
+spec = spec_from_file_location("upgrade_benchmark_pipeline", path)
+upgrade = module_from_spec(spec)
+spec.loader.exec_module(upgrade)
+
+
+def binding(name, value):
+    return {"name": name, "value": value}
+
+
+def task(name, **values):
+    return {"name": name, "taskRef": {"name": name}, **values}
+
+
+def sample():
+    reporter, gate = upgrade.REPORTER, upgrade.GATE
+    opt_in = [{"input": "$(params.run-garak-benchmarks)", "operator": "in", "values": ["true"]}]
+    params = [binding("intake-uid", "$(context.pipelineRun.uid)"),
+              binding("model-digest", "$(tasks.prepare-modelcar.results.internal-modelcar-digest)"),
+              binding("benchmark-id", "$(params.garak-benchmark-id)"),
+              binding("benchmark-ids", "$(params.garak-benchmark-ids)")]
+    nodes = [task("prepare-modelcar"), task("openshift-qa-eval"),
+             task("garak-owasp-scan", when=[
+                 {"input": "$(params.run-garak-owasp)", "operator": "in", "values": ["true"]},
+                 {"input": "$(params.run-garak-benchmarks)", "operator": "notin", "values": ["true"]}]),
+             task(reporter, when=copy.deepcopy(opt_in), runAfter=["openshift-qa-eval"], params=params, timeout="70m0s"),
+             task("teardown-model", runAfter=["garak-owasp-scan", reporter]),
+             task("publish-modelcar", runAfter=["teardown-model"]),
+             task(gate, when=opt_in, runAfter=["publish-modelcar"],
+                  params=[binding("scan-state", f"$(tasks.{reporter}.results.scan-state)")]),
+             task(upgrade.HANDOFF, runAfter=["publish-modelcar", gate])]
+    return {"metadata": {"resourceVersion": "321"}, "spec": {"tasks": nodes, "params": [
+        {"name": "run-garak-benchmarks", "type": "string", "default": "false"},
+        {"name": "garak-benchmark-ids", "type": "string", "default": ""},
+        {"name": "garak-benchmark-id", "type": "string", "default": ""}]}}
+
+
+def node(doc, name):
+    return upgrade.indexed(doc["spec"]["tasks"])[name][1]
+
+
+def earlier_install():
+    doc = sample()
+    doc["spec"]["params"].pop()
+    doc["spec"]["tasks"].remove(node(doc, upgrade.GATE))
+    node(doc, upgrade.REPORTER)["params"].pop(2)
+    node(doc, upgrade.REPORTER)["timeout"] = "15m0s"
+    node(doc, upgrade.HANDOFF)["runAfter"].remove(upgrade.GATE)
+    return doc
+
+
+def apply(doc, ops):
+    result = copy.deepcopy(doc)
+    for op in ops:
+        collection = result
+        *parents, key = op["path"].strip("/").split("/")
+        for part in parents:
+            collection = collection[int(part)] if isinstance(collection, list) else collection[part]
+        if op["op"] == "test":
+            assert collection[key] == op["value"]
+        elif op["op"] == "replace":
+            assert key in collection
+            collection[key] = op["value"]
+        else:
+            assert op["op"] == "add" and key == "-"
+            collection.append(op["value"])
+    return result
+
+
+class TestUpgrade(unittest.TestCase):
+    def test_preserve_custom_defaults_and_idempotence(self):
+        desired, live = sample(), earlier_install()
+        live["spec"]["tasks"].reverse()
+        node(live, upgrade.REPORTER)["timeout"] = "31m0s"
+        node(live, upgrade.HANDOFF)["runAfter"].append("site-image-sign")
+        live["spec"]["params"].append({"name": "site-region", "default": "a"})
+        ops = upgrade.changes(live, desired)
+        self.assertEqual(len(ops), 5)
+        self.assertEqual(ops[0], {"op": "test", "path": "/metadata/resourceVersion", "value": "321"})
+        updated = apply(live, ops)
+        self.assertEqual(node(updated, upgrade.REPORTER)["timeout"], "31m0s")
+        self.assertIn("site-image-sign", node(updated, upgrade.HANDOFF)["runAfter"])
+        self.assertIn({"name": "site-region", "default": "a"}, updated["spec"]["params"])
+        self.assertEqual(upgrade.changes(updated, desired), [])
+        live["metadata"]["resourceVersion"] = "322"
+        with self.assertRaises(AssertionError):
+            apply(live, ops)
+
+    def test_only_the_original_timeout_is_migrated(self):
+        for timeout in ("15m", "15m0s", "70m0s", None, "40m"):
+            with self.subTest(timeout=timeout):
+                desired, live = sample(), earlier_install()
+                if timeout is None:
+                    node(live, upgrade.REPORTER).pop("timeout")
+                else:
+                    node(live, upgrade.REPORTER)["timeout"] = timeout
+                updated = apply(live, upgrade.changes(live, desired))
+                expected = "70m0s" if timeout in ("15m", "15m0s") else timeout
+                self.assertEqual(node(updated, upgrade.REPORTER).get("timeout"), expected)
+                self.assertEqual(upgrade.changes(updated, desired), [])
+
+    def test_conflicting_binding_or_gate_fails(self):
+        desired, live = sample(), earlier_install()
+        node(live, upgrade.REPORTER)["params"].append(binding("benchmark-id", "site-hardcoded"))
+        with self.assertRaisesRegex(ValueError, "Conflicting reporter"):
+            upgrade.changes(live, desired)
+        live = copy.deepcopy(desired)
+        node(live, upgrade.GATE)["onError"] = "continue"
+        with self.assertRaisesRegex(ValueError, "failure handling"):
+            upgrade.changes(live, desired)
+        node(live, upgrade.GATE).pop("onError")
+        node(live, upgrade.GATE)["params"][0]["value"] = "complete"
+        with self.assertRaisesRegex(ValueError, "Conflicting gate"):
+            upgrade.changes(live, desired)
+
+    def test_original_installer_bootstrap(self):
+        desired, live = sample(), earlier_install()
+        live["spec"]["params"].clear()
+        live["spec"]["tasks"].remove(node(live, upgrade.REPORTER))
+        node(live, "teardown-model")["runAfter"].remove(upgrade.REPORTER)
+        node(live, "garak-owasp-scan")["when"].pop()
+        upgraded = apply(live, upgrade.changes(live, desired))
+        self.assertEqual(upgrade.changes(upgraded, desired), [])
+        self.assertEqual(node(upgraded, upgrade.GATE), node(desired, upgrade.GATE))
+        self.assertEqual(node(upgraded, upgrade.REPORTER), node(desired, upgrade.REPORTER))
+
+    def test_dry_run_precedes_optional_apply(self):
+        ready_reporter = {"spec": {"params": [{"name": "benchmark-id"}, {"name": "benchmark-ids"}],
+                                   "results": [{"name": "scan-state"}]}}
+        ready_gate = {"spec": {"params": [{"name": "scan-state"}]}}
+        for persist in (False, True):
+            with self.subTest(persist=persist), patch.object(upgrade, "resource", side_effect=[
+                sample(), earlier_install(), ready_reporter, ready_gate
+            ]), patch.object(upgrade.subprocess, "run") as run, patch("builtins.print"):
+                upgrade.install("site-namespace", persist)
+                calls = [call.args[0] for call in run.call_args_list]
+                self.assertEqual(len(calls), 2 if persist else 1)
+                self.assertEqual(calls[0][:3], ["oc", "-n", "site-namespace"])
+                self.assertEqual(calls[0][-1], "--dry-run=server")
+                if persist:
+                    self.assertEqual(calls[0][:-1], calls[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

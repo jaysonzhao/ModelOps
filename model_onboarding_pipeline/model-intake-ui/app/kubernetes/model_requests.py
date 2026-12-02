@@ -232,11 +232,17 @@ def garak_request_status(pr):
             return {"owasp2025": owasp_status(pr)}
         return {"garakBenchmarks": {"label": "Off"}}
 
-    selected, unknown = normalize_benchmark_ids(params.get("garak-benchmark-ids"))
-    labels = [GARAK_BENCHMARKS[key] for key in selected]
+    # Older runs may contain a list of benchmark IDs and their combined report.
+    current = params.get("garak-benchmark-id", "")
+    legacy = params.get("garak-benchmark-ids", "")
+    selected, unknown = normalize_benchmark_ids(current or legacy)
+    if current and (not isinstance(current, str) or current not in GARAK_BENCHMARKS or (legacy and current != legacy)):
+        unknown.append("invalid single benchmark")
+    labels = [f"{GARAK_BENCHMARKS[key]} ({key})" if current else GARAK_BENCHMARKS[key] for key in selected]
     if unknown or not selected:
         return {"garakBenchmarks": {"label": "Invalid benchmark selection", "profiles": labels}}
-    states = {"complete": "All selected reports imported", "evidence_gaps": "Provider reports missing"}
+    states = {"complete": "Evaluation result available", "evidence_gaps": "Provider reports missing",
+              "evaluation_error": "Evaluation result unavailable due to an error"}
     result = _task_report_status(pr, "garak-benchmark-reports", "garak-benchmarks", labels, states,
                                  expected_bucket=S3_SECURITY_BUCKET)
     return {"garakBenchmarks": result}

@@ -1,0 +1,24 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: verify-garak-benchmark-result
+spec:
+  description: Require a complete benchmark evaluation record before creating the promotion handoff.
+  params:
+  - name: scan-state
+    type: string
+  steps:
+  - name: verify
+    image: image-registry.openshift-image-registry.svc:5000/vllm/modelops-garak-benchmark-reporter:v1
+    env:
+    - name: BENCHMARK_STATE
+      value: $(params.scan-state)
+    script: |
+      #!/bin/sh
+      set -eu
+      if [ "$BENCHMARK_STATE" = complete ]; then
+        echo 'The selected benchmark has a completed evaluation.'
+      else
+        echo 'A completed benchmark result is required. Open the report from the intake request to review the evidence.' >&2
+        exit 1
+      fi

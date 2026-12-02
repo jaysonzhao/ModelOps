@@ -7,7 +7,8 @@ import re
 
 from garak_owasp_2025 import (
     FRAMEWORK, MAP_VERSION, NATIVE_VERSION, PROBES, PROBE_TAGS, PROFILES, RISKS,
-    FACTUAL_RISK, SCOPED_MANIFEST, SCOPED_REPORT, normalize_profiles, require, risk_scope, scoped_state,
+    FACTUAL_RISK, RISK_EVIDENCE_HINTS, SCOPED_MANIFEST, SCOPED_REPORT,
+    missing_evidence_configmap, normalize_profiles, require, risk_scope, scoped_state,
 )
 
 KIND = "garak-owasp-2025"
@@ -168,6 +169,8 @@ def normalize(data):
                         "evaluations": evaluated, "controls": controls})
         if scope is not None:
             visible[-1]["requested"] = requested
+            if status == "not_assessed":
+                visible[-1]["evidenceHint"] = RISK_EVIDENCE_HINTS[risk]
     supplemental = []
     supplemental_counts = {}
     raw_supplemental = data.get("supplemental_evaluations", [])
@@ -221,6 +224,9 @@ def normalize(data):
                 ("Mapping", data["mapping_version"]), ("Unscored outputs", unscored))
     if scope is not None:
         metadata = (("Requested OWASP risks", f"{len(scope)} of {len(RISKS)} · " + ", ".join(scope)),) + metadata
+    evidence_input = missing_evidence_configmap(data)
+    if evidence_input:
+        metadata += (("Expected evidence ConfigMap in the PipelineRun namespace", evidence_input + " / controls.json"),)
     return {"fileType": KIND, "title": FRAMEWORK, "model": data.get("model_name"), "passed": None,
             "meta": [{"label": k, "value": v} for k, v in metadata], "owaspRisks": visible,
             "supplementalEvaluations": supplemental,

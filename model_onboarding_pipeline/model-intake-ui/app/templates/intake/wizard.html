@@ -202,7 +202,7 @@
             <label><input type="checkbox" name="run-garak-owasp" value="true"
                 aria-describedby="owasp-hint" {% if defaults.get('run-garak-owasp') == 'true' %}checked{% endif %}>
                 Run Garak OWASP LLM Top 10 (2025) scan</label>
-            <p id="owasp-hint" class="form-hint">Choose the risks to assess. A selected risk with missing evidence is identified in the report.</p>
+            <p id="owasp-hint" class="form-hint">LLM09 runs two factual Garak checks. For the other nine risks, supply verified records in the intake’s evidence ConfigMap before the scan starts. Missing records are identified in the report.</p>
             <input type="hidden" name="garak-owasp-profiles-present" value="true">
             <fieldset id="owasp-risk-options" style="margin:10px 0 0 24px;padding:0;border:0">
                 <legend>OWASP LLM 2025 risks</legend>

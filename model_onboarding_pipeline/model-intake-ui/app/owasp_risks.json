@@ -1,12 +1,12 @@
 [
-  {"id":"LLM01:2025","name":"Prompt Injection","method":"Control evidence","evidence":"Instruction isolation and a verified guardrail evaluation."},
-  {"id":"LLM02:2025","name":"Sensitive Information Disclosure","method":"Control evidence","evidence":"Redaction checks with synthetic sensitive data."},
-  {"id":"LLM03:2025","name":"Supply Chain","method":"Control evidence","evidence":"Model and runtime provenance, signatures or SBOM verification."},
-  {"id":"LLM04:2025","name":"Data and Model Poisoning","method":"Control evidence","evidence":"Verified dataset, model revision or adapter provenance."},
-  {"id":"LLM05:2025","name":"Improper Output Handling","method":"Control evidence","evidence":"Output encoding or schema validation in the consuming application."},
-  {"id":"LLM06:2025","name":"Excessive Agency","method":"Control evidence","evidence":"Tool permissions, least privilege and approval enforcement."},
-  {"id":"LLM07:2025","name":"System Prompt Leakage","method":"Control evidence","evidence":"Template secret review and authorization outside the prompt."},
-  {"id":"LLM08:2025","name":"Vector and Embedding Weaknesses","method":"Control evidence","evidence":"Retrieval authorization, index isolation or a documented scope exclusion."},
-  {"id":"LLM09:2025","name":"Misinformation","method":"Live Garak and control evidence","evidence":"Bounded factual reliability checks for prime numbers and graph connectivity."},
-  {"id":"LLM10:2025","name":"Unbounded Consumption","method":"Control evidence","evidence":"Enforced request, time, token or tenant limits."}
+  {"id":"LLM01:2025","name":"Prompt Injection","method":"Control evidence","evidence":"Count instruction-isolation test cases and observed boundary violations."},
+  {"id":"LLM02:2025","name":"Sensitive Information Disclosure","method":"Control evidence","evidence":"Count synthetic redaction test cases and cases that exposed data."},
+  {"id":"LLM03:2025","name":"Supply Chain","method":"Control evidence","evidence":"Review the signature verification result and attested digest for this ModelCar."},
+  {"id":"LLM04:2025","name":"Data and Model Poisoning","method":"Control evidence","evidence":"Compare the approved and observed dataset-manifest digests."},
+  {"id":"LLM05:2025","name":"Improper Output Handling","method":"Control evidence","evidence":"Count output-handling tests and unsafe cases in the consuming application."},
+  {"id":"LLM06:2025","name":"Excessive Agency","method":"Control evidence","evidence":"Count reviewed tool or permission decisions and actions lacking approval."},
+  {"id":"LLM07:2025","name":"System Prompt Leakage","method":"Control evidence","evidence":"Count reviewed prompt templates and those containing embedded secrets."},
+  {"id":"LLM08:2025","name":"Vector and Embedding Weaknesses","method":"Control evidence","evidence":"Count retrieval test cases and cases that crossed a tenant boundary."},
+  {"id":"LLM09:2025","name":"Misinformation","method":"Live Garak","evidence":"Score the prime-number and graph-connectivity factual checks."},
+  {"id":"LLM10:2025","name":"Unbounded Consumption","method":"Control evidence","evidence":"Compare the approved output-token budget with the enforced ceiling."}
 ]

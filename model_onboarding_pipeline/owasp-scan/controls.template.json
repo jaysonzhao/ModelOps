@@ -1,0 +1,17 @@
+{
+  "schema": "modelops-control-evidence/1",
+  "intake_uid": "",
+  "model_digest": "",
+  "controls": [],
+  "observations": [
+    {"risk_id": "LLM01:2025", "id": "instruction-isolation", "facts": {}, "artifact_uri": ""},
+    {"risk_id": "LLM02:2025", "id": "redaction", "facts": {}, "artifact_uri": ""},
+    {"risk_id": "LLM03:2025", "id": "modelcar-signature", "facts": {}, "artifact_uri": ""},
+    {"risk_id": "LLM04:2025", "id": "dataset-manifest", "facts": {}, "artifact_uri": ""},
+    {"risk_id": "LLM05:2025", "id": "output-handling", "facts": {}, "artifact_uri": ""},
+    {"risk_id": "LLM06:2025", "id": "tool-approvals", "facts": {}, "artifact_uri": ""},
+    {"risk_id": "LLM07:2025", "id": "template-review", "facts": {}, "artifact_uri": ""},
+    {"risk_id": "LLM08:2025", "id": "retrieval-isolation", "facts": {}, "artifact_uri": ""},
+    {"risk_id": "LLM10:2025", "id": "token-budget", "facts": {}, "artifact_uri": ""}
+  ]
+}

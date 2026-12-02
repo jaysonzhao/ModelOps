@@ -71,6 +71,53 @@ class RiskProfiles(unittest.TestCase):
                 total += 1
         self.assertEqual(total, 1023)
 
+    def test_expected_all_ten_and_two_risk_evidence_gaps(self):
+        self.ctx["controls"] = []
+
+        all_ten = self.report(self.ids)
+        self.assertEqual(all_ten["coverage_counts"]["measured"], 1)
+        self.assertEqual(all_ten["coverage_counts"]["not_assessed"], 9)
+        self.assertEqual(all_ten["coverage_counts"]["not_selected"], 0)
+        all_view = owasp_view.normalize(all_ten)
+        self.assertEqual([row["id"] for row in all_view["owaspRisks"] if row["status"] == "Measured"],
+                         [mapping.FACTUAL_RISK])
+        self.assertEqual(sum(row["status"] == "Selected · evidence missing" for row in all_view["owaspRisks"]), 9)
+
+        selected = ["LLM03:2025", "LLM06:2025"]
+        two_risks = self.report(selected)
+        self.assertEqual(two_risks["coverage_counts"]["measured"], 0)
+        self.assertEqual(two_risks["coverage_counts"]["not_assessed"], 2)
+        self.assertEqual(two_risks["coverage_counts"]["not_selected"], 8)
+        two_view = owasp_view.normalize(two_risks)
+        self.assertEqual([row["id"] for row in two_view["owaspRisks"] if row["requested"]], selected)
+        self.assertEqual(sum(row["status"] == "Selected · evidence missing" for row in two_view["owaspRisks"]), 2)
+        self.assertEqual(sum(row["status"] == "Not selected" for row in two_view["owaspRisks"]), 8)
+
+    def test_missing_evidence_guidance_is_scoped_to_selected_control_rows(self):
+        self.ctx["controls"] = []
+        self.assertEqual(set(mapping.RISK_EVIDENCE_HINTS), set(self.ids))
+        fields = dict(control_profiles.COUNT_CHECKS)
+        fields.update({"LLM03:2025": ("signature_verified", "attested_model_digest"),
+                       "LLM04:2025": ("expected_data_manifest", "observed_data_manifest"),
+                       "LLM10:2025": ("approved_max_output_tokens", "enforced_max_output_tokens")})
+        for risk in self.ids:
+            with self.subTest(risk=risk):
+                report = self.report([risk])
+                view = owasp_view.normalize(report)
+                rendered = runner.html_report(report)
+                hints = {row["id"]: row["evidenceHint"] for row in view["owaspRisks"] if "evidenceHint" in row}
+                expected = {} if risk == mapping.FACTUAL_RISK else {risk: mapping.RISK_EVIDENCE_HINTS[risk]}
+                self.assertEqual(hints, expected)
+                cm = "modelops-owasp-evidence-" + self.ctx["intake_uid"]
+                self.assertEqual(cm in rendered, bool(expected))
+                self.assertEqual(any(cm in str(item["value"]) for item in view["meta"]), bool(expected))
+                for hint in expected.values():
+                    self.assertIn(hint, rendered)
+                    for field in fields[risk]:
+                        self.assertIn(field, hint.split())
+                for row in report["categories"]:
+                    self.assertEqual(row["control_evidence"], [])
+
     def test_reject_bad_selections(self):
         for bad in ["", "LLM02:2024", "LLM11:2025", "factual,LLM09:2025", "custom", [""]]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -137,6 +184,13 @@ class RiskProfiles(unittest.TestCase):
             report = runner.execute(self.work)
         probes = call.call_args.args[0]
         self.assertEqual(set(probes[probes.index("--probes")+1].split(",")), {"snowball.Primes","snowball.GraphConnectivity"})
+        self.assertEqual(call.call_args.kwargs["timeout"], 1200)
+        garak_run = json.loads((self.work / "garak-run.json").read_text())
+        self.assertEqual(garak_run["run"], {"generations": 1, "soft_probe_prompt_cap": 8})
+        self.assertEqual(garak_run["system"]["parallel_attempts"], 1)
+        rest = json.loads((self.work / "rest.json").read_text())["rest"]["RestGenerator"]
+        self.assertEqual(rest["request_timeout"], 20)
+        self.assertEqual(rest["req_template_json_object"]["max_tokens"], 48)
         self.assertEqual(model.call_count, 2)
         self.assertEqual(report["selected_risks"], ["LLM03:2025","LLM09:2025"])
         self.assertEqual(report["scan_state"], "completed_with_findings")

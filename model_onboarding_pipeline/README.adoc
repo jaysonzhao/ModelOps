@@ -407,6 +407,19 @@ has omitted a measurement and no complete record covers that risk. Other selecte
 keep their results. Invalid values or a document for a different model or intake cause
 validation to fail.
 
+For each intake, the evidence owner must bind any supplied control measurements to
+the root PipelineRun UID and the digest pulled by the predictor before the scan
+TaskRun starts. See
+`owasp-scan/control-evidence.md` for the operator workflow and blank template.
+
+The pipeline and scanner do not produce control measurements. A trusted workload owner,
+operator, or external verifier must create `controls.json` in the run-specific evidence
+ConfigMap after the root PipelineRun UID and pulled ModelCar digest are known, and before
+the OWASP TaskRun starts. See
+`owasp-scan/control-evidence.md` for the evidence fields, digest check, and ConfigMap
+command. The checked-in template is empty; the example measurements in the reference ZIP
+are for offline tests only.
+
 
 [source,sh,role=execute]
 ----

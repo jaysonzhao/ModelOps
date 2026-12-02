@@ -1264,8 +1264,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 }).join('');
                 const controls = row.controls.map(c => `<p><strong>${esc(c.id)}</strong>
                     · ${esc(c.outcome.replace(/_/g, ' '))}<br>${esc(c.reason)}<small>${esc(c.artifact_uri)}</small></p>`).join('');
+                const hint = row.evidenceHint ? `<small>${esc(row.evidenceHint)}</small>` : '';
                 return `<tr data-owasp-requested="${row.requested === false ? 'false' : 'true'}"><td><strong>${esc(row.id)}</strong><br>${esc(row.name)}</td>
-                    <td>${esc(row.status)}</td><td>${evaluations || '—'}</td><td>${controls || '—'}</td></tr>`;
+                    <td>${esc(row.status)}</td><td>${evaluations || '—'}</td><td>${controls || hint || '—'}</td></tr>`;
             }).join('');
             const supplementalRows = Array.isArray(supplemental) ? supplemental.map(item => {
                 const score = item.rate === null ? 'No usable evaluations'

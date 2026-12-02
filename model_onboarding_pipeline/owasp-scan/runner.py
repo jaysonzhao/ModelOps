@@ -12,8 +12,8 @@ from contextlib import closing
 
 from control_profiles import evaluate_observations
 from garak_owasp_2025 import (
-    FACTUAL_RISK, PROFILES, RISKS, SCOPED_MANIFEST, SCOPED_REPORT, convert,
-    normalize_profiles, read_native, require, risk_scope, write_json,
+    FACTUAL_RISK, PROFILES, RISKS, RISK_EVIDENCE_HINTS, SCOPED_MANIFEST, SCOPED_REPORT, convert,
+    missing_evidence_configmap, normalize_profiles, read_native, require, risk_scope, write_json,
 )
 
 def env(name):
@@ -159,6 +159,7 @@ def html_report(report):
         label = row["coverage_status"].replace("_", " ")
         if row.get("requested") and row["coverage_status"] == "not_assessed":
             label = "Selected · evidence missing"
+            evidence.append(esc(RISK_EVIDENCE_HINTS[row["risk_id"]]))
         rows.append(f'<tr><th>{esc(row["risk_id"])} {esc(row["name"])}</th>'
                     f'<td>{esc(label)}</td><td>{"<br>".join(evidence) or "—"}</td></tr>')
     title = esc(report["framework"])
@@ -166,6 +167,10 @@ def html_report(report):
     selection_line = ""
     if scope is not None:
         selection_line = f'<p>Requested OWASP risks ({len(scope)}/10) · {esc(", ".join(scope))}</p>'
+    evidence_input = missing_evidence_configmap(report)
+    if evidence_input:
+        selection_line += (f'<p>Expected evidence ConfigMap in the PipelineRun namespace: <code>{esc(evidence_input)}</code>'
+                           ' / <code>controls.json</code></p>')
     profile_labels = [PROFILES[item]["label"] for item in report.get("selected_profiles", [])]
     supplemental_rows = []
     for item in report.get("supplemental_evaluations", []):

@@ -114,6 +114,28 @@ SCOPED_REPORT = "modelops-owasp-report/3"
 SCOPED_MANIFEST = "modelops-owasp-manifest/3"
 FACTUAL_RISK = "LLM09:2025"
 
+# Display guidance only. An attestation or evaluated observation determines coverage.
+RISK_EVIDENCE_HINTS = {
+    "LLM01:2025": "Supply isolation_cases and boundary_violations from instruction-isolation tests.",
+    "LLM02:2025": "Supply redaction_cases and unredacted_cases from synthetic redaction tests.",
+    "LLM03:2025": "Supply signature_verified and attested_model_digest from ModelCar signature verification.",
+    "LLM04:2025": "Supply expected_data_manifest and observed_data_manifest from dataset provenance records.",
+    "LLM05:2025": "Supply output_handling_cases and unsafe_cases from downstream application tests.",
+    "LLM06:2025": "Supply reviewed_actions and unapproved_actions from a tool or permission review.",
+    "LLM07:2025": "Supply templates_reviewed and templates_with_secrets from a sanitized template review.",
+    "LLM08:2025": "Supply retrieval_cases and cross_tenant_cases from retrieval authorization tests.",
+    "LLM09:2025": "Both factual Garak checks need scored native results.",
+    "LLM10:2025": "Supply approved_max_output_tokens and enforced_max_output_tokens from the serving configuration.",
+}
+
+
+def missing_evidence_configmap(report):
+    uid = report.get("intake_uid")
+    gaps = report.get("coverage_counts", {}).get("not_assessed")
+    if report.get("schema") == SCOPED_REPORT and gaps and isinstance(uid, str) and uid:
+        return "modelops-owasp-evidence-" + uid
+    return None
+
 
 def risk_scope(value):
     """Return ordered official risk IDs, or None for a recognized legacy preset list."""

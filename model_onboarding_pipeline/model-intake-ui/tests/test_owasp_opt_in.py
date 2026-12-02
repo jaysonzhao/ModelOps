@@ -1,4 +1,5 @@
 from html.parser import HTMLParser
+from itertools import combinations
 import os
 from pathlib import Path
 import sys
@@ -39,6 +40,27 @@ class OptInTests(unittest.TestCase):
                 data = {} if selected is None else {"run-garak-owasp": selected}
                 self.assertEqual(client.post("/intake/submit", data=data).status_code, 302)
                 self.assertEqual(create.call_args.args[1]["run-garak-owasp"], expected)
+
+    def test_every_2025_selection_reaches_the_root_pipelinerun(self):
+        from app.garak_profiles import RISK_IDS
+        from werkzeug.datastructures import MultiDict
+
+        client = self.app.test_client()
+        with patch.object(model_requests, "custom_api") as kube, patch.object(intake, "resolve_evalhub_host", return_value=""):
+            create = kube.return_value.create_namespaced_custom_object
+            for size in range(1, len(RISK_IDS) + 1):
+                for scope in combinations(RISK_IDS, size):
+                    form = MultiDict({"run-garak-owasp": "true", "garak-owasp-profiles-present": "true"})
+                    form.setlist("garak-owasp-profiles", list(reversed(scope)))
+                    with self.subTest(scope=scope):
+                        create.reset_mock()
+                        self.assertEqual(client.post("/intake/submit", data=form).status_code, 302)
+                        create.assert_called_once()
+                        body = create.call_args.kwargs["body"]
+                        self.assertEqual(body["spec"]["pipelineRef"]["name"], "model-intake-pipeline")
+                        params = {item["name"]: item["value"] for item in body["spec"]["params"]}
+                        self.assertEqual(params["run-garak-owasp"], "true")
+                        self.assertEqual(params["garak-owasp-profiles"], ",".join(scope))
 
     def test_all_risks_and_submission(self):
         from app.garak_profiles import OWASP_RISKS

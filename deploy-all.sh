@@ -554,6 +554,7 @@ phase_pipeline() {
   local dispatcher="$ROOT/model_onboarding_pipeline/model-intake-pipeline/dispatcher"
   prepare_modelcar_pipeline_assets
   PIPELINE_NS="$PIPELINE_NS" bash "$ROOT/model_onboarding_pipeline/owasp-scan/install-scanner.sh" --build
+  PIPELINE_NS="$PIPELINE_NS" bash "$ROOT/model_onboarding_pipeline/garak-benchmarks/install-reporter.sh" --build
   local task
   # security-scan-task.yaml is the unused Garak Task (kept for optional
   # EvalHub red-team). The pipeline wires both gates to guardrail-eval.

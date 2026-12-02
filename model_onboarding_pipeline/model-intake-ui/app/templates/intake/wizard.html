@@ -199,23 +199,26 @@
         </div>
 
         <div class="form-group">
-            <label><input type="checkbox" name="run-garak-owasp" value="true"
-                aria-describedby="owasp-hint" {% if defaults.get('run-garak-owasp') == 'true' %}checked{% endif %}>
-                Run Garak OWASP LLM Top 10 (2025) scan</label>
-            <p id="owasp-hint" class="form-hint">LLM09 runs two factual Garak checks. For the other nine risks, supply verified records in the intake’s evidence ConfigMap before the scan starts. Missing records are identified in the report.</p>
-            <input type="hidden" name="garak-owasp-profiles-present" value="true">
-            <fieldset id="owasp-risk-options" style="margin:10px 0 0 24px;padding:0;border:0">
-                <legend>OWASP LLM 2025 risks</legend>
-                <button type="button" class="btn btn-outline btn-sm" id="owasp-select-all">Select all 10</button>
-                <button type="button" class="btn btn-outline btn-sm" id="owasp-clear">Clear selection</button>
-                {% for risk in owasp_risks %}
-                <label style="display:block;margin:7px 0;font-weight:500">
-                    <input type="checkbox" name="garak-owasp-profiles" value="{{ risk.id }}"
-                        data-label="{{ risk.id }} {{ risk.name }}" {% if risk.id in defaults.get('garak-owasp-profiles', []) %}checked{% endif %}>
-                    {{ risk.id }} {{ risk.name }}
-                    <span class="form-hint" style="display:block;margin-left:24px">{{ risk.method }} · {{ risk.evidence }}</span>
-                </label>
+            <label><input type="checkbox" name="run-garak-benchmarks" value="true"
+                aria-describedby="garak-benchmark-hint" {% if defaults.get('run-garak-benchmarks') == 'true' %}checked{% endif %}>
+                Garak benchmark reports</label>
+            <p id="garak-benchmark-hint" class="form-hint">Import completed provider reports for this model and request. Choose the benchmark views to publish. Availability depends on the installed provider and the reports it supplies.</p>
+            <input type="hidden" name="garak-benchmark-ids-present" value="true">
+            <fieldset id="garak-benchmark-options" {% if defaults.get('run-garak-benchmarks') != 'true' %}disabled{% endif %}>
+                <legend>Benchmark views</legend>
+                <div class="benchmark-actions">
+                    <button type="button" class="btn btn-outline btn-sm" id="benchmark-select-all">Select all 5</button>
+                    <button type="button" class="btn btn-outline btn-sm" id="benchmark-clear">Clear selection</button>
+                </div>
+                <div class="benchmark-choices">
+                {% for id, label in benchmarks.items() %}
+                    <label class="benchmark-choice">
+                        <input type="checkbox" name="garak-benchmark-ids" value="{{ id }}"
+                            data-label="{{ label }}" {% if id in defaults.get('garak-benchmark-ids', []) %}checked{% endif %}>
+                        {{ label }} <code>{{ id }}</code>
+                    </label>
                 {% endfor %}
+                </div>
             </fieldset>
         </div>
 
@@ -288,8 +291,8 @@
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Lifecycle Profile</td><td id="review-profile">{{ defaults.get('lifecycle-profile') or '—' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Promotion Path</td><td id="review-promotions">{{ defaults.get('sandbox-namespace', 'vllm') }} → {{ defaults.get('promotion-namespace-0', 'vllm-staging') }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Access</td><td id="review-access">{{ defaults.get('authorized-viewers') or '(not set)' }}</td></tr>
-                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">OWASP LLM 2025 scan</td><td id="review-owasp">{{ 'Requested' if defaults.get('run-garak-owasp') == 'true' else 'Off' }}</td></tr>
-                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">OWASP risks</td><td id="review-owasp-profiles">—</td></tr>
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Garak benchmark reports</td><td id="review-benchmarks">{{ 'Requested' if defaults.get('run-garak-benchmarks') == 'true' else 'Off' }}</td></tr>
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Benchmark views</td><td id="review-benchmark-ids">—</td></tr>
                 </table>
             </div>
         </div>
@@ -378,7 +381,7 @@
             </div>
             <div class="form-group" style="margin-top:12px;padding-top:12px;border-top:1px solid #ccc">
                 <label style="font-weight:600">S3 Connection Override</label>
-                <p style="font-size:11px;color:#666;margin:0 0 8px 0">Credentials are never entered here -- reference a Kubernetes Secret (in this namespace) containing accessKeyId/secretAccessKey keys instead.</p>
+                <p style="font-size:11px;color:#666;margin:0 0 8px 0">Reference a Secret in this namespace with accessKeyId and secretAccessKey for pipeline storage overrides. Garak benchmark reports use the report viewer’s configured storage.</p>
             </div>
             <div class="form-row">
                 <div class="form-group">
@@ -422,8 +425,8 @@
     const isolationEl = document.querySelector('[name="gpu-isolation-policy"]');
     const profileEl = document.querySelector('[name="lifecycle-profile"]');
     const accessEl = document.querySelector('[name="authorized-viewers"]');
-    const owaspEl = document.querySelector('[name="run-garak-owasp"]');
-    const owaspProfileEls = Array.from(document.querySelectorAll('[name="garak-owasp-profiles"]'));
+    const benchmarkToggle = document.querySelector('[name="run-garak-benchmarks"]');
+    const benchmarkChoices = Array.from(document.querySelectorAll('[name="garak-benchmark-ids"]'));
 
     function setText(id, value) {
         const node = document.getElementById(id);
@@ -444,12 +447,14 @@
             setText('review-profile', profileEl.options[profileEl.selectedIndex].text);
         }
         setText('review-access', (accessEl && accessEl.value) || '(not set)');
-        document.getElementById('owasp-risk-options').disabled = !owaspEl.checked;
-        const selectedGarakProfiles = owaspProfileEls.filter(function (node) { return node.checked; })
+        document.getElementById('garak-benchmark-options').disabled = !benchmarkToggle.checked;
+        const selectedBenchmarks = benchmarkChoices.filter(function (node) { return node.checked; })
             .map(function (node) { return node.dataset.label; });
-        setText('review-owasp', owaspEl.checked ? 'Requested' : 'Off');
-        setText('review-owasp-profiles', owaspEl.checked
-            ? (selectedGarakProfiles.length ? selectedGarakProfiles.join(', ') : 'Select at least one risk')
+        benchmarkToggle.setCustomValidity(benchmarkToggle.checked && !selectedBenchmarks.length
+            ? 'Select at least one benchmark or turn Garak benchmark reports off.' : '');
+        setText('review-benchmarks', benchmarkToggle.checked ? 'Requested' : 'Off');
+        setText('review-benchmark-ids', benchmarkToggle.checked
+            ? (selectedBenchmarks.length ? selectedBenchmarks.join(', ') : 'Select at least one benchmark')
             : 'Off');
 
         const promos = [];
@@ -462,9 +467,9 @@
         setText('review-promotions', promos.join(' → '));
     }
 
-    for (const [id, value] of [['owasp-select-all', true], ['owasp-clear', false]]) {
+    for (const [id, value] of [['benchmark-select-all', true], ['benchmark-clear', false]]) {
         document.getElementById(id).addEventListener('click', () => {
-            owaspProfileEls.forEach(node => { node.checked = value; });
+            benchmarkChoices.forEach(node => { node.checked = value; });
             updateReview();
         });
     }

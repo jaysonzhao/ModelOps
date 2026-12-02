@@ -207,6 +207,14 @@ spec:
     description: Container image for the vLLM ServingRuntime (sandbox + staging deploys)
     name: serving-runtime-image
     type: string
+  - name: run-garak-benchmarks
+    type: string
+    default: 'false'
+    description: Import the completed Garak benchmark reports selected for this intake.
+  - name: garak-benchmark-ids
+    type: string
+    default: ''
+    description: Comma-separated benchmark report IDs selected in the intake form.
   - name: run-garak-owasp
     type: string
     default: 'false'
@@ -731,6 +739,10 @@ spec:
       operator: in
       values:
       - 'true'
+    - input: $(params.run-garak-benchmarks)
+      operator: notin
+      values:
+      - 'true'
     taskRef:
       name: garak-owasp-scan
     timeout: 30m0s
@@ -757,6 +769,24 @@ spec:
     - name: shared-workspace
       workspace: shared-workspace
       subPath: requests/$(context.pipelineRun.uid)
+  - name: garak-benchmark-reports
+    runAfter:
+    - openshift-qa-eval
+    when:
+    - input: $(params.run-garak-benchmarks)
+      operator: in
+      values:
+      - 'true'
+    taskRef:
+      name: garak-benchmark-reports
+    timeout: 15m0s
+    params:
+    - name: intake-uid
+      value: $(context.pipelineRun.uid)
+    - name: model-digest
+      value: $(tasks.prepare-modelcar.results.internal-modelcar-digest)
+    - name: benchmark-ids
+      value: $(params.garak-benchmark-ids)
   - name: teardown-model
     params:
     - name: releaseName
@@ -766,6 +796,7 @@ spec:
     runAfter:
     - openshift-qa-eval
     - garak-owasp-scan
+    - garak-benchmark-reports
     taskRef:
       kind: Task
       name: teardown-model

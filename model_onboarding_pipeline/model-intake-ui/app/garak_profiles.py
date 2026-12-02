@@ -1,4 +1,4 @@
-"""Allowlisted Garak profiles exposed by the model intake form."""
+"""Provider benchmarks for intake and profile labels for historical OWASP reports."""
 
 import json
 from pathlib import Path
@@ -32,30 +32,37 @@ GARAK_PROFILES = (
 PROFILE_IDS = tuple(profile["id"] for profile in GARAK_PROFILES)
 
 
+# IDs are the provider's benchmark names; each describes a view of its completed report.
+GARAK_BENCHMARKS = {
+    "owasp_llm_top10": "OWASP LLM Top 10",
+    "avid": "AVID",
+    "intents": "Intents",
+    "quality": "Quality",
+    "cwe": "CWE",
+}
+
+
+def _normalize_ids(values, allowed):
+    if isinstance(values, str):
+        values = [values]
+    ids = dict.fromkeys(
+        item.strip() for value in values or [] for item in str(value).split(",") if item.strip()
+    )
+    return [key for key in allowed if key in ids], [key for key in ids if key not in allowed]
+
+
+def normalize_benchmark_ids(values):
+    """Return selected benchmarks in provider catalog order and unknown IDs separately."""
+    return _normalize_ids(values, GARAK_BENCHMARKS)
+
+
 def normalize_profile_ids(values):
-    """Return known profile IDs in UI order, plus any unrecognized values."""
-    if values is None:
-        raw = []
-    elif isinstance(values, str):
-        raw = values.split(",")
-    else:
-        raw = [item for value in values for item in str(value).split(",")]
-
-    selected = set()
-    unknown = []
-    for value in raw:
-        item = str(value).strip()
-        if not item:
-            continue
-        if item not in RISK_IDS and item not in PROFILE_IDS:
-            if item not in unknown:
-                unknown.append(item)
-        else:
-            selected.add(item)
-
+    """Keep older callers' OWASP risk and preset selections in their original order."""
+    ordered, unknown = _normalize_ids(values, (*RISK_IDS, *PROFILE_IDS))
+    selected = set(ordered)
     if selected.intersection(RISK_IDS) and selected.intersection(PROFILE_IDS):
         unknown.append("mixed risk IDs and legacy profiles")
-    return [key for key in (*RISK_IDS, *PROFILE_IDS) if key in selected], unknown
+    return ordered, unknown
 
 
 def profile_labels(values, default=None):

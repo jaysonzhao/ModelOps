@@ -46,16 +46,12 @@ spec:
     value: gpu
   - name: hardware-profile-namespace
     value: redhat-ods-applications
-  - name: run-garak-owasp
+  - name: run-garak-benchmarks
     value: 'false'
-  - name: garak-owasp-profiles
-    value: 'LLM03:2025,LLM09:2025'
+  - name: garak-benchmark-ids
+    value: ''
   - name: severity-threshold
     value: block
-  - name: garak-benchmarks
-    value: quality,avid_security,cwe
-  - name: garak-poll-timeout-seconds
-    value: '7200'
   - name: guardrail-benchmarks
     value: prompt_injection
   - name: guardrail-nemo-config

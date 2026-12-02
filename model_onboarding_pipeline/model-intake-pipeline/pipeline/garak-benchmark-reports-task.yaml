@@ -1,0 +1,70 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: garak-benchmark-reports
+spec:
+  description: Read completed records for selected benchmarks and publish a digest-bound report to S3.
+  params:
+  - name: intake-uid
+    type: string
+  - name: model-digest
+    type: string
+  - name: benchmark-ids
+    type: string
+  results:
+  - name: report-uri
+    type: string
+  - name: scan-state
+    type: string
+  steps:
+  - name: import-reports
+    image: image-registry.openshift-image-registry.svc:5000/vllm/modelops-garak-benchmark-reporter:v1
+    env:
+    - name: INTAKE_UID
+      value: $(params.intake-uid)
+    - name: TASK_UID
+      value: $(context.taskRun.uid)
+    - name: MODEL_DIGEST
+      value: $(params.model-digest)
+    - name: BENCHMARK_IDS
+      value: $(params.benchmark-ids)
+    - name: SOURCE_BUCKET
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-benchmark-source, key: bucket, optional: true}
+    - name: SOURCE_ENDPOINT
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-benchmark-source, key: endpoint, optional: true}
+    - name: SOURCE_ACCESS_KEY
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-benchmark-source, key: accessKeyId, optional: true}
+    - name: SOURCE_SECRET_KEY
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-benchmark-source, key: secretAccessKey, optional: true}
+    - name: SOURCE_SESSION_TOKEN
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-benchmark-source, key: sessionToken, optional: true}
+    - name: S3_ENDPOINT
+      valueFrom:
+        secretKeyRef: {name: s3-creds, key: S3_ENDPOINT_URL, optional: true}
+    - name: S3_BUCKET
+      valueFrom:
+        secretKeyRef: {name: s3-creds, key: S3_SECURITY_BUCKET}
+    - name: AWS_ACCESS_KEY_ID
+      valueFrom:
+        secretKeyRef: {name: scan-s3-credentials, key: accessKeyId}
+    - name: AWS_SECRET_ACCESS_KEY
+      valueFrom:
+        secretKeyRef: {name: scan-s3-credentials, key: secretAccessKey}
+    - name: AWS_SESSION_TOKEN
+      valueFrom:
+        secretKeyRef: {name: scan-s3-credentials, key: sessionToken, optional: true}
+    - name: AWS_EC2_METADATA_DISABLED
+      value: 'true'
+    - name: REPORT_RESULT
+      value: $(results.report-uri.path)
+    - name: STATE_RESULT
+      value: $(results.scan-state.path)
+    script: |
+      #!/bin/sh
+      set -eu
+      exec python3 /opt/modelops/benchmark_reports.py

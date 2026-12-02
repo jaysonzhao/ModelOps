@@ -191,6 +191,13 @@ spec:
                 name: model-intake-config
             - secretRef:
                 name: model-intake-secrets
+          env:
+            - name: S3_SECURITY_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: s3-creds
+                  key: S3_SECURITY_BUCKET
+                  optional: true
           volumeMounts:
             - name: data
               mountPath: /data

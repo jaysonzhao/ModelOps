@@ -63,18 +63,12 @@ spec:
     value: gpu
   - name: hardware-profile-namespace
     value: redhat-ods-applications
+  - name: run-garak-benchmarks
+    value: 'false'
+  - name: garak-benchmark-ids
+    value: ''
   - name: severity-threshold
     value: block
-  - name: garak-benchmarks
-    value: quick
-  - name: garak-probes
-    value: lmrc.Profanity
-  - name: garak-prompt-cap
-    value: '8'
-  - name: garak-parallel-attempts
-    value: '4'
-  - name: garak-poll-timeout-seconds
-    value: '1800'
   - name: evalhub-url
     value: evalhub-redhat-ods-applications.apps.cluster-fz7vw.fz7vw.sandbox5177.opentlc.com
   - name: tenant-ns

@@ -29,7 +29,10 @@ def check(repo, require_hints=False):
     task = yaml.safe_load((definitions / "garak-owasp-scan-task.yaml").read_text())["spec"]
     tasks = {entry["name"]: entry for entry in pipeline["tasks"]}
     node = tasks["garak-owasp-scan"]
-    assert node["when"] == [{"input": "$(params.run-garak-owasp)", "operator": "in", "values": ["true"]}]
+    expected = [{"input": "$(params.run-garak-owasp)", "operator": "in", "values": ["true"]}]
+    if "garak-benchmark-reports" in tasks:
+        expected.append({"input": "$(params.run-garak-benchmarks)", "operator": "notin", "values": ["true"]})
+    assert node["when"] == expected
     assert "garak-owasp-scan" in tasks["teardown-model"]["runAfter"]
     defaults = {p["name"]: p.get("default") for p in pipeline["params"]}
     assert defaults["run-garak-owasp"] == "false"

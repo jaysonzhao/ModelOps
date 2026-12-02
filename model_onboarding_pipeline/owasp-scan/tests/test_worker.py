@@ -86,7 +86,10 @@ class WorkerTests(unittest.TestCase):
         tasks = {t["name"]:t for t in spec["tasks"]}
         task = tasks["garak-owasp-scan"]
         self.assertEqual(params["run-garak-owasp"]["default"], "false")
-        self.assertEqual(task["when"], [{"input": "$(params.run-garak-owasp)", "operator":"in", "values":["true"]}])
+        self.assertEqual(task["when"], [
+            {"input": "$(params.run-garak-owasp)", "operator": "in", "values": ["true"]},
+            {"input": "$(params.run-garak-benchmarks)", "operator": "notin", "values": ["true"]},
+        ])
         self.assertIn("openshift-qa-eval", task["runAfter"])
         self.assertIn("garak-owasp-scan", tasks["teardown-model"]["runAfter"])
         self.assertNotIn("$(tasks.garak-owasp-scan.results.", json.dumps(spec))

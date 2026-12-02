@@ -1,6 +1,6 @@
 ---
 name: modelops-tutorial
-description: Deploys and validates the ModelOps LLM onboarding pipeline on OpenShift. Use when setting up the full pipeline, deploying any pipeline component, or troubleshooting pipeline execution. Covers compliance scanning, GPU advisor, human approval, unified prompt-injection security scans (without vs with NeMo Guardrails), performance benchmarking, Model Registry registration, and MaaS production deployment. Sub-skills handle individual components.
+description: Deploys and validates the ModelOps LLM onboarding pipeline on OpenShift. Use when setting up the full pipeline, deploying any pipeline component, or troubleshooting pipeline execution. Covers compliance scanning, GPU advisor, human approval, unified prompt-injection security scans (without vs with NeMo Guardrails), optional completed Garak benchmark reporting, performance benchmarking, Model Registry registration, and MaaS production deployment. Sub-skills handle individual components.
 license: Proprietary
 metadata:
   version: "2.0"
@@ -14,7 +14,7 @@ The pipeline runs on a single cluster with two namespaces simulating separate en
 - `vllm` — sandbox for automated governance scans
 - `vllm-staging` — staging for human-gated promotion + benchmarking
 
-**Sandbox (`model-intake-pipeline`)**: prepare/import ModelCar into the internal ImageStream → compliance and GPU planning → deploy → shared prompt-injection test without and with NeMo Guardrails → OpenShift Q&A → optional OWASP LLM 2025 Garak assessment → teardown → publish a verified digest to `quay.io/rh-demos/modelops/<model-name>:<model-version>` → create the handoff.
+**Sandbox (`model-intake-pipeline`)**: prepare/import ModelCar into the internal ImageStream → compliance and GPU planning → deploy → shared prompt-injection test without and with NeMo Guardrails → OpenShift Q&A → optionally import selected completed Garak benchmark reports (`owasp_llm_top10`, `avid`, `intents`, `quality`, `cwe`) → teardown → publish a verified digest to `quay.io/rh-demos/modelops/<model-name>:<model-version>` → create the handoff.
 
 **Promotion (`model-intake-promotion`)**: dispatcher creates one child run from the verified handoff and digest → GPU planning → human approval → staging deployment → GuideLLM benchmark → registry update → optional MaaS deployment. The internal ImageStream is a sandbox build/governance input; promotion deploys the Quay image.
 
@@ -33,7 +33,8 @@ Each component is a separate skill loaded on demand. Start with `deploy-openshif
 | `deploy-results-ui` | `skills/deploy-results-ui/SKILL.md` | Deploying the benchmark results viewer (GuideLLM charts + lm-eval tables). |
 | `build-modelops-modelcar` | `skills/build-modelops-modelcar/SKILL.md` | Ingest sources, build a ModelCar, and publish a verified Quay digest. |
 | `split-modelops-promotion` | `skills/split-modelops-promotion/SKILL.md` | Maintain the sandbox/promotion boundary and automatic handoff. |
-| `add-modelops-garak-owasp` | `skills/add-modelops-garak-owasp/SKILL.md` | Maintain the optional OWASP scan and its S3/report-viewer evidence. |
+| `update-modelops-garak-benchmarks` | `skills/update-modelops-garak-benchmarks/SKILL.md` | Maintain the optional five-choice Garak benchmark report import and S3/report-viewer path. |
+| `add-modelops-garak-owasp` | `skills/add-modelops-garak-owasp/SKILL.md` | Maintain legacy direct OWASP PipelineRun clients and historical OWASP report evidence. |
 
 ## Deployment Order
 
@@ -63,14 +64,16 @@ Key pipeline parameters (set via the model intake UI form or PipelineRun):
 - `model-id`: HuggingFace model ID (default: `ibm-granite/granite-3.3-2b-instruct`)
 - `modelcar-image`: Optional explicit modelcar OCI image ref
 - `model-source`, `source-uri`: Source selector and locator for Hugging Face, S3, HTTPS or OCI inputs
-- `run-garak-owasp`: Set to `"true"` to run selected Garak profiles; default is off
-- `garak-owasp-profiles`: Comma-separated allowlisted profiles: `factual`, `promptinject`, `dan`, `profanity`; default is `factual`
+- `run-garak-benchmarks`: Set to `"true"` to import selected completed Garak benchmark reports; default is off
+- `garak-benchmark-ids`: Comma-separated IDs: `owasp_llm_top10`, `avid`, `intents`, `quality`, `cwe`
 - `model-name`: Kubernetes-safe deployment identifier (becomes Helm release name + endpoint hostname)
 - `model-version`: Registry version label (e.g. `v1`)
 - `authorized-viewers`: Comma-separated users/groups for RHOAI dashboard visibility. Prefix with `group:` for OpenShift Groups.
 - `maas-authorized-group`: OpenShift Group authorized to access the production MaaS deployment. Default `system:authenticated`. Set to a specific group like `ml-team` to restrict access.
 - `approval-api-url`: In-cluster URL of the model intake app for human approval. Empty = auto-approve (dev only).
 - `deploy-maas`: Set to `"true"` to include MaaS production deployment as the final phase.
+
+The intake form does not start Garak evaluations. The benchmark report Task imports previously completed, verified evaluations. Explicit legacy PipelineRun callers may still use `run-garak-owasp` and `garak-owasp-profiles`; these are not the current intake form.
 
 ## Prerequisites
 

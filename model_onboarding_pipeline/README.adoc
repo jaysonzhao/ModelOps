@@ -21,10 +21,9 @@ The pipeline:
 * *Scores prompt injection* with the same labeled allow/block test twice: once
   through passthrough NeMo rails (baseline) and once through DeBERTa input
   rails, via `POST /v1/guardrail/checks` on a live NemoGuardrails Service.
-* *Assesses selected OWASP LLM 2025 risks.* The intake form starts with the scan off.
-  Select any of the ten risks individually or select all. LLM09 runs bounded Garak factual
-  checks. The other nine review scoped control observations or attestations. The report
-  distinguishes missing evidence, a justified scope exclusion, and an unselected risk.
+* *Publishes selected Garak benchmark results.* The intake starts with benchmark reporting off.
+  Choose any subset of `owasp_llm_top10`, `avid`, `intents`, `quality`, and `cwe`.
+  The report links each available result to its completed evaluation and identifies missing inputs.
 * *Advises on GPU placement*, automatically recommending (and applying) NVIDIA GPU
   time-slicing so a new model can safely co-reside on a GPU that is already in use.
 * *Requires human approval* before promoting the model into a "staging" (models-as-a-service)
@@ -70,8 +69,7 @@ dispatcher then starts a separate promotion PipelineRun in `vllm`; staging workl
   through `protectai/deberta-v3-base-prompt-injection-v2`. Halts if accuracy
   is below 0.80.
 . *OpenShift Q&A* — Scores the fixed OpenShift questions and records its own evaluation evidence.
-. *Optional Garak OWASP LLM 2025* — Runs only when the intake option is selected; validates
-  the deployed model identity and publishes a report manifest to S3.
+. *Optional Garak benchmark reports* — Validates completed results for the selected IDs and publishes a verified S3 manifest before teardown.
 . *Teardown and publish* — Removes the sandbox deployment, then verifies the ImageStream
   digest at Quay and records a signed-by-hash handoff for promotion.
 
@@ -317,6 +315,8 @@ oc apply -f model-intake-pipeline/pipeline/model-intake-promotion.yaml
 oc apply -f model-intake-pipeline/dispatcher/dispatcher.yaml
 # Build/install the optional Garak scanner image and install its Task
 OWASP_SCANNER_IMAGE= PIPELINE_NS=vllm bash owasp-scan/install-scanner.sh --build
+# Build the completed-report importer and pin its Task to the resulting image digest
+PIPELINE_NS=vllm bash garak-benchmarks/install-reporter.sh --build
 # Apply the sandbox Pipeline last, after all referenced Tasks exist
 oc apply -f model-intake-pipeline/pipeline/model-intake-pipeline.yaml
 ----
@@ -378,9 +378,8 @@ oc apply -f results-ui/deployment.yaml
 +
 * **Model section:** Select Hugging Face or a supported URI source, provide the source
   identifier/URI, and confirm the model name and version.
-* Enable **Run Garak OWASP LLM Top 10 (2025) scan** under Governance to choose risks.
-  Use **Select all 10** to request the full list. The review page lists the selected IDs.
-  Each report identifies live evaluations, control evidence, and selected risks with missing evidence.
+* Under Governance, enable Garak benchmark reporting and choose the completed results to include.
+  Select all five or a subset. The review screen lists the requested benchmark IDs.
 * **GPU Advisor section:** Adjust `context-length` and `concurrency` to match your
   hardware.
 * Leave other fields at their defaults unless you need to customize.
@@ -397,28 +396,15 @@ promotion run automatically.
 Create a PipelineRun YAML (see `model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml`
 for a template) and apply it:
 
-Set `run-garak-owasp` to `"true"` on the root PipelineRun and set `garak-owasp-profiles`
-to a CSV value such as `LLM03:2025,LLM09:2025`. A selection can contain any or all of
-the ten official IDs. Existing callers can continue to send a legacy preset list. Each
-request uses one ID format. The sandbox assessment finishes before teardown and promotion.
-The selected risks appear in the summary, manifest, exported HTML and results viewer.
-For a selected control profile, the report shows an evidence gap when the trusted producer
-has omitted a measurement and no complete record covers that risk. Other selected risks
-keep their results. Invalid values or a document for a different model or intake cause
-validation to fail.
+Set `run-garak-benchmarks` to `"true"` on the root PipelineRun and supply the requested
+benchmark IDs as a comma-separated string in `garak-benchmark-ids`, for example
+`owasp_llm_top10,intents,quality`. The reporter reads completed evaluations for the
+root intake UID and ModelCar digest. See link:garak-benchmarks/README.md[benchmark result setup and verification]
+for the source bucket, input document and published files.
 
-For each intake, the evidence owner must bind any supplied control measurements to
-the root PipelineRun UID and the digest pulled by the predictor before the scan
-TaskRun starts. See
-`owasp-scan/control-evidence.md` for the operator workflow and blank template.
-
-The pipeline and scanner do not produce control measurements. A trusted workload owner,
-operator, or external verifier must create `controls.json` in the run-specific evidence
-ConfigMap after the root PipelineRun UID and pulled ModelCar digest are known, and before
-the OWASP TaskRun starts. See
-`owasp-scan/control-evidence.md` for the evidence fields, digest check, and ConfigMap
-command. The checked-in template is empty; the example measurements in the reference ZIP
-are for offline tests only.
+Earlier OWASP PipelineRun clients can use `run-garak-owasp` and `garak-owasp-profiles`.
+See link:owasp-scan/control-evidence.md[control evidence] for that historical assessment workflow.
+New benchmark reporting takes precedence if both flags are explicitly enabled.
 
 
 [source,sh,role=execute]
@@ -469,6 +455,14 @@ tkn pipelinerun logs <pipelinerun-name> -n vllm -f
 | `model-version`
 | `v1`
 | Version used for the Quay tag and registry entry
+
+| `run-garak-benchmarks`
+| `false`
+| Publish selected completed Garak benchmark results.
+
+| `garak-benchmark-ids`
+| *(empty)*
+| Any subset of `owasp_llm_top10,avid,intents,quality,cwe`.
 
 | `run-garak-owasp`
 | `false`
@@ -530,7 +524,8 @@ model_onboarding_pipeline/
       prepare-modelcar-task.yaml            # Resolve/build source into a ModelCar
       publish-modelcar-task.yaml            # Verify and publish to Quay
       create-promotion-handoff-task.yaml    # Record the verified child-run inputs
-      garak-owasp-scan-task.yaml            # Optional OWASP LLM 2025 scan
+      garak-benchmark-reports-task.yaml     # Import selected completed benchmark reports
+      garak-owasp-scan-task.yaml            # Legacy OWASP risk assessment
       gpu-advisor-task.yaml               # GPU inventory + deployment plan
       apply-gpu-sharing-task.yaml          # NVIDIA time-slicing apply
       deploy-model-task.yaml              # vLLM Helm deployment

@@ -137,6 +137,7 @@ oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/pre
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/publish-modelcar-task.yaml
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/create-promotion-handoff-task.yaml
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/garak-owasp-scan-task.yaml
+PIPELINE_NS=vllm bash model_onboarding_pipeline/garak-benchmarks/install-reporter.sh --build
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipeline.yaml
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-promotion.yaml
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/dispatcher/dispatcher.yaml
@@ -163,7 +164,7 @@ Manual alternative:
 oc create -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml
 ```
 
-`generateName` requires `oc create` (`oc apply` is rejected). The root sample run keeps `run-garak-owasp: 'false'` and `garak-owasp-profiles: factual`. Set `run-garak-owasp` to `'true'` and select one or more comma-separated `garak-owasp-profiles` (`factual`, `promptinject`, `dan`, `profanity`) to run the optional scan. `profanity` is supplemental and does not count toward OWASP coverage. After verified publication and handoff, the dispatcher starts `model-intake-promotion`; the approval gate remains human-controlled.
+`generateName` requires `oc create` (`oc apply` is rejected). The root sample run keeps `run-garak-benchmarks: 'false'`. To import completed reports, set `run-garak-benchmarks` to `'true'` and choose one or more comma-separated `garak-benchmark-ids` from `owasp_llm_top10`, `avid`, `intents`, `quality`, and `cwe`. This Task imports existing verified evaluations; it does not start a Garak evaluation. Explicit older PipelineRun clients may still use `run-garak-owasp` and `garak-owasp-profiles`. After verified ModelCar publication and handoff, the dispatcher starts `model-intake-promotion`; the approval gate remains human-controlled.
 
 Monitor:
 
@@ -181,7 +182,7 @@ Check all TaskRuns succeed in order:
 oc get taskrun -n vllm --sort-by=.metadata.creationTimestamp
 ```
 
-Sandbox TaskRuns: `prepare-modelcar`, `compliance-artifact-scan`, `gpu-advisor-sandbox`, `apply-gpu-sharing-sandbox`, `deploy-model`, `security-scan`, `security-scan-guardrail`, `openshift-qa-eval`, optional `garak-owasp-scan`, `teardown-model`, `publish-modelcar`, and `create-promotion-handoff`. Verify the Quay results are digest-qualified and the dispatcher records a child run.
+Sandbox TaskRuns: `prepare-modelcar`, `compliance-artifact-scan`, `gpu-advisor-sandbox`, `apply-gpu-sharing-sandbox`, `deploy-model`, `security-scan`, `security-scan-guardrail`, `openshift-qa-eval`, optional `garak-benchmark-reports` (or the legacy `garak-owasp-scan`), `teardown-model`, `publish-modelcar`, and `create-promotion-handoff`. Verify the Quay results are digest-qualified and the dispatcher records a child run.
 
 Promotion TaskRuns: `gpu-advisor-staging`, `wait-for-approval`, `apply-gpu-sharing-staging`, `deploy-model-staging`, `grant-model-access`, `benchmark`, `upload-guide-llm-results`, `register-model-and-results`, and `deploy-maas` (if enabled). The child run uses the Quay digest, not the internal ImageStreamTag.
 

@@ -14,7 +14,7 @@ from app.config import (
     SELF_INTERNAL_URL,
 )
 from app.kubernetes.model_requests import create_pipeline_run, resolve_evalhub_host
-from app.garak_profiles import OWASP_RISKS, normalize_profile_ids
+from app.garak_profiles import GARAK_BENCHMARKS, normalize_benchmark_ids, normalize_profile_ids
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +45,8 @@ def _base_form_defaults():
         "target-throughput": "",
         "gpu-isolation-policy": DEFAULT_GPU_ISOLATION_POLICY,
         "deploy-maas": "false",
-        "run-garak-owasp": "false",
-        "garak-owasp-profiles": ["factual"],
+        "run-garak-benchmarks": "false",
+        "garak-benchmark-ids": [],
         "authorized-viewers": "",
         "access-role": "view",
         "promotion-namespace-0": "vllm-staging",
@@ -130,9 +130,7 @@ def _pipeline_params_from_form(form_data):
     isolation_policy = form_data.get("gpu-isolation-policy", DEFAULT_GPU_ISOLATION_POLICY) or DEFAULT_GPU_ISOLATION_POLICY
     if isolation_policy not in {"shared", "dedicated", "isolated"}:
         raise ValueError("Unsupported GPU isolation policy.")
-    garak_profiles, unknown_profiles = normalize_profile_ids(form_data.get("garak-owasp-profiles"))
-    if unknown_profiles:
-        raise ValueError("Unsupported Garak profile selection.")
+    benchmarks_enabled = form_data.get("run-garak-benchmarks") == "true"
     params = {
         "model-source": model_source,
         "source-uri": model_uri,
@@ -156,14 +154,19 @@ def _pipeline_params_from_form(form_data):
         "release-name": model_name,
         "approval-api-url": SELF_INTERNAL_URL,
         "deploy-maas": "true" if form_data.get("deploy-maas") == "true" else "false",
-        "run-garak-owasp": "true" if form_data.get("run-garak-owasp") == "true" else "false",
-        "garak-owasp-profiles": ",".join(garak_profiles),
+        "run-garak-benchmarks": "true" if benchmarks_enabled else "false",
+        "garak-benchmark-ids": ",".join(form_data["garak-benchmark-ids"]) if benchmarks_enabled else "",
         "scan-s3-secret-name": form_data.get("scan-s3-secret-name", "scan-s3-credentials").strip() or "scan-s3-credentials",
         "result-s3-secret-name": form_data.get("result-s3-secret-name", "result-s3-credentials").strip() or "result-s3-credentials",
         "evalhub-token-secret-name": form_data.get("evalhub-secret-name", "evalhub-credentials").strip() or "evalhub-credentials",
         "values-content-secret-name": form_data.get("values-content-secret-name", "modelops-no-values").strip() or "modelops-no-values",
         "workspace-claim-name": form_data.get("workspace-claim-name", "guidellm-output-pvc").strip() or "guidellm-output-pvc",
     }
+
+    if "garak-owasp-profiles" in form_data:
+        # Historical POST clients use the root pipeline's original parameter pair.
+        params["run-garak-owasp"] = "true" if form_data.get("run-garak-owasp") == "true" else "false"
+        params["garak-owasp-profiles"] = ",".join(form_data["garak-owasp-profiles"])
 
     if model_source == "oci" and model_uri:
         params["modelcar-image"] = model_uri
@@ -198,7 +201,7 @@ def _pipeline_params_from_form(form_data):
 @intake_bp.route("/")
 def intake_form():
     return render_template(
-        "intake/wizard.html", defaults={**_base_form_defaults(), "garak-owasp-profiles": []}, owasp_risks=OWASP_RISKS,
+        "intake/wizard.html", defaults=_base_form_defaults(), benchmarks=GARAK_BENCHMARKS,
         errors=[], error_fields=set(), start_step=0, active_page="intake",
     )
 
@@ -206,8 +209,6 @@ def intake_form():
 @intake_bp.route("/submit", methods=["POST"])
 def submit():
     form_data = {**_base_form_defaults(), **request.form.to_dict()}
-    if "garak-owasp-profiles-present" in request.form or "garak-owasp-profiles" in request.form:
-        form_data["garak-owasp-profiles"] = request.form.getlist("garak-owasp-profiles")
 
     model_source = form_data.get("model-source", "huggingface")
     model_uri = form_data.get("model-id", "").strip()
@@ -217,23 +218,37 @@ def submit():
     if not model_name:
         field_errors.append(("model-name", "Model Name is required."))
 
-    selected_profiles, unknown_profiles = normalize_profile_ids(form_data.get("garak-owasp-profiles"))
-    form_data["garak-owasp-profiles"] = selected_profiles
-    if unknown_profiles:
-        field_errors.append(("garak-owasp-profiles", "Choose OWASP 2025 risk IDs or a legacy Garak preset selection. Use one format per request."))
-    elif form_data.get("run-garak-owasp") == "true" and not selected_profiles:
-        field_errors.append(("garak-owasp-profiles", "Select at least one OWASP 2025 risk or turn the scan off."))
+    selected, unknown = normalize_benchmark_ids(request.form.getlist("garak-benchmark-ids"))
+    form_data["garak-benchmark-ids"] = selected
+    if unknown:
+        field_errors.append(("garak-benchmark-ids", "Choose benchmarks from the five listed provider IDs."))
+    elif form_data["run-garak-benchmarks"] == "true" and not selected:
+        field_errors.append(("garak-benchmark-ids", "Select at least one benchmark or turn Garak benchmark reports off."))
+
+    legacy_fields = {"run-garak-owasp", "garak-owasp-profiles", "garak-owasp-profiles-present"}
+    benchmark_fields = {"run-garak-benchmarks", "garak-benchmark-ids", "garak-benchmark-ids-present"}
+    if legacy_fields.intersection(request.form):
+        if benchmark_fields.intersection(request.form):
+            field_errors.append(("garak-benchmark-ids", "Use a single form version. Refresh the intake form and choose your benchmarks again."))
+        else:
+            values = request.form.getlist("garak-owasp-profiles")
+            if "garak-owasp-profiles-present" not in request.form and "garak-owasp-profiles" not in request.form:
+                values = ["factual"]
+            profiles, invalid = normalize_profile_ids(values)
+            form_data["garak-owasp-profiles"] = profiles
+            if invalid or (form_data.get("run-garak-owasp") == "true" and not profiles):
+                field_errors.append(("garak-owasp-profiles", "Invalid legacy OWASP profile selection."))
 
     if field_errors:
         error_fields = {field for field, _ in field_errors}
         errors = [message for _, message in field_errors]
         start_step = 0 if "model-id" in error_fields or "model-name" in error_fields else (
-            2 if "garak-owasp-profiles" in error_fields else 3
+            2 if error_fields.intersection({"garak-benchmark-ids", "garak-owasp-profiles"}) else 3
         )
         return render_template(
             "intake/wizard.html",
             defaults=form_data,
-            owasp_risks=OWASP_RISKS,
+            benchmarks=GARAK_BENCHMARKS,
             errors=errors,
             error_fields=error_fields,
             start_step=start_step,
@@ -251,7 +266,7 @@ def submit():
         return render_template(
             "intake/wizard.html",
             defaults=form_data,
-            owasp_risks=OWASP_RISKS,
+            benchmarks=GARAK_BENCHMARKS,
             errors=["Could not create pipeline run: {}".format(exc)],
             error_fields=set(),
             start_step=3,

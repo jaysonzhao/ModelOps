@@ -1,0 +1,124 @@
+"""Verify and render public summaries from completed Garak benchmark publications."""
+
+from contextlib import closing
+import hashlib
+import json
+import math
+import re
+from urllib.parse import urlsplit
+
+KIND = "garak-benchmarks"
+REPORT = "modelops-garak-benchmark-report/1"
+MANIFEST = "modelops-garak-benchmark-manifest/1"
+BENCHMARKS = ("owasp_llm_top10", "avid", "intents", "quality", "cwe")
+FILES = ("summary.json", "report.html")
+UID = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+PATH = re.compile(rf"^modelops/(?P<intake>{UID})/garak-benchmarks/(?P<task>{UID})/(?P<file>.+)$")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+EVALUATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+METRIC = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _./:%()-]{0,127}")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read_object(client, bucket, key, limit):
+    with closing(client.get_object(Bucket=bucket, Key=key)["Body"]) as stream:
+        raw = stream.read(limit + 1)
+    require(0 < len(raw) <= limit, "Invalid benchmark object size.")
+    return raw
+
+
+def decode_document(raw):
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        require(len(fields) == len(pairs), "Duplicate benchmark document field.")
+        return fields
+
+    try:
+        return json.loads(raw, object_pairs_hook=unique_fields)
+    except RecursionError as exc:
+        raise ValueError("Benchmark document is too deeply nested.") from exc
+
+
+def artifact_reference(uri):
+    require(isinstance(uri, str) and 0 < len(uri) <= 2048 and "\\" not in uri and
+            not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in uri),
+            "Invalid benchmark artifact reference.")
+    value = urlsplit(uri)
+    require(value.scheme in {"https", "s3"} and value.hostname and value.path.strip("/") and
+            value.username is None and value.password is None and "?" not in uri and "#" not in uri and
+            (value.port is None or value.scheme == "https"), "Invalid benchmark artifact reference.")
+    return uri
+
+
+def public_row(row, benchmark):
+    require(isinstance(row, dict) and row.get("benchmark_id") == benchmark,
+            "Benchmark rows must match the requested order.")
+    if row.get("status") == "missing":
+        require(set(row) == {"benchmark_id", "status"}, "A missing benchmark cannot contain results.")
+        return {"benchmark_id": benchmark, "status": "missing"}
+    require(row.get("status") == "reported" and row.get("provider_id") in ("garak", "garak-kfp"),
+            "Invalid benchmark status or provider.")
+    evaluation = row.get("evaluation_id")
+    require(isinstance(evaluation, str) and EVALUATION.fullmatch(evaluation), "Invalid benchmark evaluation ID.")
+    metrics = row.get("metrics")
+    require(isinstance(metrics, list) and 1 <= len(metrics) <= 32, "A reported benchmark needs metrics.")
+    names = set()
+    rendered = []
+    for metric in metrics:
+        require(isinstance(metric, dict), "Invalid benchmark metric.")
+        name, value = metric.get("name"), metric.get("value")
+        require(isinstance(name, str) and METRIC.fullmatch(name) and name == name.rstrip() and name not in names,
+                "Invalid or duplicate benchmark metric name.")
+        require((type(value) is int and abs(value) <= 2**53 - 1) or
+                (type(value) is float and math.isfinite(value)), "Invalid benchmark metric value.")
+        names.add(name)
+        rendered.append({"name": name, "value": value})
+    return {"benchmark_id": benchmark, "status": "reported", "evaluation_id": evaluation,
+            "provider_id": row["provider_id"], "metrics": rendered, "artifact_uri": artifact_reference(row.get("artifact_uri"))}
+
+
+def committed_summary(client, bucket, key, match):
+    prefix = key[:match.start("file")]
+    manifest = decode_document(read_object(client, bucket, prefix + "manifest.json", 128 * 1024))
+    require(isinstance(manifest, dict) and manifest.get("schema") == MANIFEST and
+            manifest.get("intake_uid") == match["intake"] and manifest.get("taskrun_uid") == match["task"] and
+            manifest.get("provider_family") == "garak", "Invalid benchmark publication identity.")
+    digest = manifest.get("model_digest")
+    require(isinstance(digest, str) and DIGEST.fullmatch(digest), "Invalid benchmark ModelCar digest.")
+    scope = manifest.get("selected_benchmarks")
+    require(isinstance(scope, list) and scope and scope == [name for name in BENCHMARKS if name in scope],
+            "Invalid benchmark selection.")
+    records = manifest.get("files")
+    require(isinstance(records, list) and len(records) == len(FILES) and all(isinstance(f, dict) for f in records),
+            "Invalid benchmark artifact list.")
+    expected = {prefix + name for name in FILES}
+    require(all(isinstance(f.get("key"), str) and f["key"] in expected for f in records) and
+            len({f["key"] for f in records}) == len(FILES), "Manifest must reference its sibling summary and HTML.")
+    summary = None
+    for record in records:
+        size = record.get("bytes")
+        require(type(size) is int and 0 < size <= 1024**2, "Invalid benchmark artifact size.")
+        raw = read_object(client, bucket, record["key"], size)
+        require(len(raw) == size and hashlib.sha256(raw).hexdigest() == record.get("sha256"),
+                "Benchmark artifact differs from the manifest.")
+        if record["key"] == prefix + "summary.json":
+            summary = decode_document(raw)
+    require(isinstance(summary, dict) and summary.get("schema") == REPORT, "Invalid benchmark summary.")
+    for field in ("intake_uid", "taskrun_uid", "provider_family", "model_digest", "selected_benchmarks", "state"):
+        require(field in manifest and manifest[field] == summary.get(field), "Benchmark identity or scope mismatch.")
+    rows = summary.get("rows")
+    require(isinstance(rows, list) and len(rows) == len(scope), "Incomplete benchmark row set.")
+    visible = [public_row(row, name) for row, name in zip(rows, scope)]
+    missing = any(row["status"] == "missing" for row in visible)
+    require(summary["state"] == ("evidence_gaps" if missing else "complete"), "Inconsistent benchmark report state.")
+    return {"fileType": KIND, "title": "Garak benchmark results", "model": None, "passed": None,
+            "benchmarkRows": visible, "meta": [
+                {"label": "Report status", "value": "Missing results" if missing else "Complete"},
+                {"label": "ModelCar digest", "value": digest},
+                {"label": "Intake UID", "value": match["intake"]},
+                {"label": "TaskRun UID", "value": match["task"]},
+            ]}

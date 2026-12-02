@@ -1,0 +1,4 @@
+interface:
+  display_name: "Update ModelOps Garak Benchmarks"
+  short_description: "Select five Garak benchmarks and publish verified reports."
+  default_prompt: "Use $update-modelops-garak-benchmarks to update my ModelOps intake and Tekton pipeline for five Garak benchmark reports and verify the S3 viewer."

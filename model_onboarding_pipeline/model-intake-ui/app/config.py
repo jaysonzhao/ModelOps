@@ -16,6 +16,7 @@ SELF_INTERNAL_URL = os.environ.get(
 )
 EVALHUB_NAMESPACE = os.environ.get("EVALHUB_NAMESPACE", "redhat-ods-applications")
 EVALHUB_ROUTE_NAME = os.environ.get("EVALHUB_ROUTE_NAME", "evalhub")
+S3_SECURITY_BUCKET = os.environ.get("S3_SECURITY_BUCKET", "security-scan-results")
 DEFAULT_S3_ACCESS_KEY = os.environ.get("DEFAULT_S3_ACCESS_KEY", "minio")
 DEFAULT_S3_SECRET_KEY = os.environ.get("DEFAULT_S3_SECRET_KEY", "minio123")
 

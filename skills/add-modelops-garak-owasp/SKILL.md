@@ -5,7 +5,9 @@ description: Implement or operate ModelOps OWASP LLM 2025 intake selections, bou
 
 # Add and maintain the ModelOps OWASP LLM 2025 assessment
 
-Work in `jaysonzhao/ModelOps`. Keep OWASP optional and request-scoped. The current intake UI offers any subset of the ten official 2025 risk IDs, defaults off, and passes the chosen IDs through the root PipelineRun into the dedicated `garak-owasp-scan` Task. LLM09 uses two bounded factual Garak probe/detector pairs; the other nine risks use verified control evidence. Preserve the legacy preset reader for historical runs. [Original implementation baseline](https://github.com/jaysonzhao/ModelOps/tree/b829f5b62aac514af3293d9e1af732bf80948b16) · [Ten-risk baseline](https://github.com/jaysonzhao/ModelOps/tree/101b4ea25a0ec9d6cbf7030d440a7157d1931aed)
+Use this workflow for historical OWASP risk reports and direct PipelineRun clients. For the current five-choice intake, use [Garak benchmark reports](../../model_onboarding_pipeline/garak-benchmarks/README.md).
+
+Work in `jaysonzhao/ModelOps`. Keep OWASP optional and request-scoped. At the ten-risk baseline the intake UI offered any subset of the ten official 2025 risk IDs, defaulted off, and passed the chosen IDs through the root PipelineRun into the dedicated `garak-owasp-scan` Task. LLM09 uses two bounded factual Garak probe/detector pairs; the other nine risks use verified control evidence. Preserve the legacy preset reader for historical runs. [Original implementation baseline](https://github.com/jaysonzhao/ModelOps/tree/b829f5b62aac514af3293d9e1af732bf80948b16) · [Ten-risk baseline](https://github.com/jaysonzhao/ModelOps/tree/101b4ea25a0ec9d6cbf7030d440a7157d1931aed)
 
 The repository also retains a legacy preset mode (`factual`, `promptinject`, `dan`, and supplemental `profanity`) for older clients and reports. Do not describe those presets as the current ten-risk UI. PromptInject and DAN do not replace verified evidence for a selected 2025 risk. Profanity remains supplemental and does not count toward Top 10 coverage.
 

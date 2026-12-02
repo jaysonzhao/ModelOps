@@ -2,9 +2,11 @@ import logging
 import re
 from urllib.parse import urlencode, urlsplit
 
-from app.garak_profiles import normalize_profile_ids, profile_labels
+from app.garak_profiles import GARAK_BENCHMARKS, normalize_benchmark_ids, normalize_profile_ids, profile_labels
 
-from app.config import PIPELINE_NAMESPACE, MODELREQUEST_GROUP, MODELREQUEST_VERSION, MODELREQUEST_PLURAL
+from app.config import (
+    MODELREQUEST_GROUP, MODELREQUEST_PLURAL, MODELREQUEST_VERSION, PIPELINE_NAMESPACE, S3_SECURITY_BUCKET,
+)
 from app.kubernetes.client import custom_api, core_api
 
 logger = logging.getLogger(__name__)
@@ -212,15 +214,44 @@ def owasp_status(pr):
         selected_labels = ["Unsupported profile selection"]
     elif not selected_labels:
         selected_labels = ["No profile selected"]
+    states = {}
+    if selected_profiles and all(p.startswith("LLM") for p in selected_profiles):
+        states = {"evidence_reviewed": "Control evidence reviewed", "evidence_gaps": "Evidence missing for selected risks",
+                  "completed_with_findings": "Findings reported", "partially_scored": "Partially scored"}
+    return _task_report_status(pr, "garak-owasp-scan", "garak-owasp/2025", selected_labels, states)
+
+
+def garak_request_status(pr):
+    """Select the status panel for this root PipelineRun, including historical runs."""
+    params = _pipelinerun_params(pr)
+    resolved = pr.get("status", {}).get("pipelineSpec") or pr.get("spec", {}).get("pipelineSpec") or {}
+    defined_params = {p.get("name") for p in resolved.get("params", [])}
+    if params.get("run-garak-benchmarks") != "true":
+        if params.get("run-garak-owasp") == "true" or (
+                "run-garak-benchmarks" not in params and "run-garak-benchmarks" not in defined_params):
+            return {"owasp2025": owasp_status(pr)}
+        return {"garakBenchmarks": {"label": "Off"}}
+
+    selected, unknown = normalize_benchmark_ids(params.get("garak-benchmark-ids"))
+    labels = [GARAK_BENCHMARKS[key] for key in selected]
+    if unknown or not selected:
+        return {"garakBenchmarks": {"label": "Invalid benchmark selection", "profiles": labels}}
+    states = {"complete": "All selected reports imported", "evidence_gaps": "Provider reports missing"}
+    result = _task_report_status(pr, "garak-benchmark-reports", "garak-benchmarks", labels, states,
+                                 expected_bucket=S3_SECURITY_BUCKET)
+    return {"garakBenchmarks": result}
+
+
+def _task_report_status(pr, task_name, directory, selected_labels, states, expected_bucket=None):
     profile_info = {"profiles": selected_labels}
     meta = pr["metadata"]
     ns, uid = meta["namespace"], meta["uid"]
-    selector = "tekton.dev/pipelineRun={},tekton.dev/pipelineTask=garak-owasp-scan".format(meta["name"])
+    selector = "tekton.dev/pipelineRun={},tekton.dev/pipelineTask={}".format(meta["name"], task_name)
     try:
         found = custom_api().list_namespaced_custom_object("tekton.dev", "v1", ns, "taskruns",
                                                           label_selector=selector)
     except Exception as exc:
-        logger.warning("could not read OWASP task status: %s", exc)
+        logger.warning("could not read %s TaskRun status: %s", task_name, exc)
         return {"label": "Status unavailable", **profile_info}
     owned = [r for r in found.get("items", []) if any(ref.get("uid") == uid
              for ref in r.get("metadata", {}).get("ownerReferences", []))]
@@ -237,15 +268,21 @@ def owasp_status(pr):
     uri = fields.get("report-uri")
     if not isinstance(uri, str):
         return result
-    target = urlsplit(uri)
-    key = "modelops/{}/garak-owasp/2025/{}/manifest.json".format(uid, task["metadata"]["uid"])
-    if (target.scheme != "s3" or target.path != "/" + key or target.query or target.fragment
-            or not re.fullmatch(r"[a-z0-9][a-z0-9.-]+[a-z0-9]", target.netloc)):
+    task_uid = task["metadata"].get("uid")
+    if not uid or not task_uid:
         return result
-    if selected_profiles and all(p.startswith("LLM") for p in selected_profiles):
-        report_states = {"evidence_reviewed": "Control evidence reviewed", "evidence_gaps": "Evidence missing for selected risks",
-                         "completed_with_findings": "Findings reported", "partially_scored": "Partially scored"}
-        result["assessment"] = report_states.get(fields.get("scan-state"), "")
+    key = f"modelops/{uid}/{directory}/{task_uid}/manifest.json"
+    try:
+        target = urlsplit(uri)
+    except ValueError:
+        return result
+    if (not re.fullmatch(r"[a-z0-9][a-z0-9.-]+[a-z0-9]", target.netloc)
+            or uri != f"s3://{target.netloc}/{key}"):
+        return result
+    if expected_bucket is not None and (target.netloc != expected_bucket or condition.get("status") != "True"):
+        return result
+    if states:
+        result["assessment"] = states.get(fields.get("scan-state"), "")
     result["uri"] = uri
     try:
         route = custom_api().get_namespaced_custom_object("route.openshift.io", "v1", ns, "routes", "benchmark-viewer")

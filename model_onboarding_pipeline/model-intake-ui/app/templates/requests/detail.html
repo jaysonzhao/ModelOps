@@ -28,14 +28,14 @@
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Model Name</td><td>{{ spec.model.name if spec.model else '—' }}</td></tr>
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Lifecycle Profile</td><td>{{ spec.lifecycleProfile or '—' }}</td></tr>
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Requester</td><td>{{ spec.requestedBy or '—' }}</td></tr>
-            {% if status.owasp2025 %}
-            <tr><td style="font-weight:600;padding:4px 24px 4px 0">OWASP LLM 2025 scan</td><td>
-                {{ status.owasp2025.label }}{% if status.owasp2025.assessment %} · {{ status.owasp2025.assessment }}{% endif %}
-                {% if status.owasp2025.profiles %}<br><span style="color:var(--color-text-muted)">Assessment selection · {{ status.owasp2025.profiles | join(', ') }}</span>{% endif %}
-                {% if status.owasp2025.url %} · <a href="{{ status.owasp2025.url }}">Open report</a>
-                {% elif status.owasp2025.uri %} · <code>{{ status.owasp2025.uri }}</code>{% endif %}
+            {% for heading, report in [('Garak benchmark reports', status.garakBenchmarks), ('OWASP LLM 2025 scan', status.owasp2025)] if report %}
+            <tr><td style="font-weight:600;padding:4px 24px 4px 0">{{ heading }}</td><td>
+                {{ report.label }}{% if report.assessment %} · {{ report.assessment }}{% endif %}
+                {% if report.profiles %}<br><span style="color:var(--color-text-muted)">Selected · {{ report.profiles | join(', ') }}</span>{% endif %}
+                {% if report.url %} · <a href="{{ report.url }}">Open report</a>
+                {% elif report.uri %} · <code>{{ report.uri }}</code>{% endif %}
             </td></tr>
-            {% endif %}
+            {% endfor %}
             {% if status.promotion %}
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Promotion Pipeline</td><td>
                 {{ status.promotion.label }}

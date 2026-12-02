@@ -1,0 +1,74 @@
+import json
+import unittest
+from pathlib import Path
+
+import yaml
+
+
+PIPELINE = Path(__file__).resolve().parents[2] / "model-intake-pipeline/pipeline"
+
+
+class BenchmarkReportWiringTests(unittest.TestCase):
+    def setUp(self):
+        pipeline = yaml.safe_load((PIPELINE / "model-intake-pipeline.yaml").read_text())["spec"]
+        self.defaults = {p["name"]: p.get("default") for p in pipeline["params"]}
+        self.nodes = {t["name"]: t for t in pipeline["tasks"]}
+        self.task = yaml.safe_load((PIPELINE / "garak-benchmark-reports-task.yaml").read_text())["spec"]
+
+    def test_report_selection_has_precedence_and_both_paths_default_off(self):
+        self.assertEqual(self.defaults["run-garak-benchmarks"], "false")
+        self.assertEqual(self.defaults["garak-benchmark-ids"], "")
+        for old, new, enabled in [
+            ("false", "false", []), ("true", "false", ["garak-owasp-scan"]),
+            ("false", "true", ["garak-benchmark-reports"]), ("true", "true", ["garak-benchmark-reports"]),
+        ]:
+            inputs = {"$(params.run-garak-benchmarks)": new, "$(params.run-garak-owasp)": old}
+            selected = []
+            for task_name in ("garak-owasp-scan", "garak-benchmark-reports"):
+                matches = []
+                for rule in self.nodes[task_name]["when"]:
+                    self.assertIn(rule["operator"], {"in", "notin"})
+                    matches.append((inputs[rule["input"]] in rule["values"]) == (rule["operator"] == "in"))
+                if all(matches):
+                    selected.append(task_name)
+            with self.subTest(old=old, new=new):
+                self.assertEqual(selected, enabled)
+
+    def test_ordering_and_run_identity(self):
+        node = self.nodes["garak-benchmark-reports"]
+        self.assertEqual(node["taskRef"]["name"], "garak-benchmark-reports")
+        self.assertEqual(node["runAfter"], ["openshift-qa-eval"])
+        self.assertIn("garak-benchmark-reports", self.nodes["teardown-model"]["runAfter"])
+        self.assertNotIn("$(tasks.garak-benchmark-reports.results.", json.dumps(self.nodes))
+        params = {p["name"]: p["value"] for p in node["params"]}
+        self.assertEqual(set(params), {p["name"] for p in self.task["params"]})
+        self.assertEqual(params["intake-uid"], "$(context.pipelineRun.uid)")
+        self.assertEqual(params["model-digest"], "$(tasks.prepare-modelcar.results.internal-modelcar-digest)")
+        self.assertEqual(params["benchmark-ids"], "$(params.garak-benchmark-ids)")
+        self.assertEqual(set(params), {"intake-uid", "model-digest", "benchmark-ids"})
+
+    def test_import_only_step_isolated_from_publisher_destination(self):
+        step, = self.task["steps"]
+        self.assertEqual(step["name"], "import-reports")
+        self.assertIn("exec python3 /opt/modelops/benchmark_reports.py", step["script"])
+        bindings = {e["name"]: e for e in step["env"]}
+        for k in ("SOURCE_ENDPOINT", "SOURCE_BUCKET", "SOURCE_ACCESS_KEY", "SOURCE_SECRET_KEY", "SOURCE_SESSION_TOKEN"):
+            self.assertEqual(bindings[k]["valueFrom"]["secretKeyRef"]["name"], "modelops-garak-benchmark-source")
+        expected = {
+            "S3_BUCKET": ("s3-creds", "S3_SECURITY_BUCKET", False),
+            "S3_ENDPOINT": ("s3-creds", "S3_ENDPOINT_URL", True),
+            "AWS_ACCESS_KEY_ID": ("scan-s3-credentials", "accessKeyId", False),
+            "AWS_SECRET_ACCESS_KEY": ("scan-s3-credentials", "secretAccessKey", False),
+            "AWS_SESSION_TOKEN": ("scan-s3-credentials", "sessionToken", True),
+        }
+        for env, (secret, key, optional) in expected.items():
+            with self.subTest(env=env):
+                ref = bindings[env]["valueFrom"]["secretKeyRef"]
+                self.assertEqual((ref["name"], ref["key"], ref.get("optional", False)), (secret, key, optional))
+        self.assertEqual(bindings["REPORT_RESULT"]["value"], "$(results.report-uri.path)")
+        self.assertEqual(bindings["STATE_RESULT"]["value"], "$(results.scan-state.path)")
+        self.assertEqual(bindings["TASK_UID"]["value"], "$(context.taskRun.uid)")
+
+
+if __name__ == "__main__":
+    unittest.main()

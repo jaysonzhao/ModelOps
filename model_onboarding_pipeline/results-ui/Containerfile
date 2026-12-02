@@ -13,7 +13,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Now copy the application code
-COPY app.py garak_owasp_2025.py owasp_view.py owasp-llm-2025-crosswalk.json ./
+COPY app.py benchmark_view.py garak_owasp_2025.py owasp_view.py owasp-llm-2025-crosswalk.json ./
 
 # Expose port 8080 (the default for OpenShift apps)
 EXPOSE 8080

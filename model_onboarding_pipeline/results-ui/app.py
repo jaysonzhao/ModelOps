@@ -8,6 +8,7 @@ from botocore.client import Config
 from botocore.exceptions import ClientError, NoCredentialsError
 from flask import Flask, jsonify, request
 
+import benchmark_view
 import owasp_view
 
 try:
@@ -129,10 +130,24 @@ def _meta(label, value):
     return {"label": label, "value": str(value)}
 
 
+def publication_format(key):
+    if key.startswith("modelops/"):
+        if "/garak-benchmarks/" in key:
+            return benchmark_view
+        if "/garak-owasp/" in key:
+            return owasp_view
+    return None
+
+
+def publication_buckets(reader):
+    return (S3_SECURITY_BUCKET,) if reader is benchmark_view else configured_buckets()
+
+
 def classify_key(key, bucket=""):
     name = (key or "").lower()
-    if owasp_view.PATH.fullmatch(key or ""):
-        return owasp_view.KIND
+    reader = publication_format(key or "")
+    if reader and reader.PATH.fullmatch(key):
+        return reader.KIND
     if "openshift_qa" in name or "openshift-qa" in name:
         return "openshift-qa"
     if "guardrail_eval" in name or name.endswith("guardrail_eval.summary.json") or "nemo-guardrails" in name:
@@ -863,6 +878,8 @@ def normalize_payload(key, bucket, content):
 
     kind = classify_key(key, bucket)
     if isinstance(data, dict):
+        if kind == benchmark_view.KIND or data.get("schema") in (benchmark_view.REPORT, benchmark_view.MANIFEST):
+            raise ValueError("A benchmark publication requires its verified sibling manifest.")
         if (kind == owasp_view.KIND or data.get("fileType") == owasp_view.KIND
                 or str(data.get("schema", "")).startswith("modelops-owasp-")):
             return owasp_view.normalize(data)
@@ -936,12 +953,13 @@ def list_bucket_objects(client, bucket):
             if not key or key.endswith("/"):
                 continue
             model = extract_model(key)
-            if key.startswith("modelops/") and "/garak-owasp/" in key:
-                match = owasp_view.PATH.fullmatch(key)
-                if bucket not in configured_buckets() or not match or match["file"] != "manifest.json":
+            reader = publication_format(key)
+            if reader:
+                match = reader.PATH.fullmatch(key)
+                if bucket not in publication_buckets(reader) or not match or match["file"] != "manifest.json":
                     continue
                 try:
-                    verified = owasp_view.committed_summary(client, bucket, key, match)
+                    verified = reader.committed_summary(client, bucket, key, match)
                 except ValueError:
                     continue
                 except ClientError as exc:
@@ -1082,7 +1100,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             font-weight: 600;
         }
         .badge-garak { background: #fdf2f8; color: #be185d; }
-        .badge-garak-owasp-2025 { background: #e0f2fe; color: #075985; }
+        .badge-garak-owasp-2025, .badge-garak-benchmarks { background: #e0f2fe; color: #075985; }
         .owasp-report { overflow-x: auto; }
         .owasp-report td { vertical-align: top; overflow-wrap: anywhere; }
         .owasp-report small { display: block; color: var(--muted); }
@@ -1160,7 +1178,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         function isPrimary(item) {
             const k = item.key || '';
-            return item.fileType === 'garak-owasp-2025' || k.endsWith('-results.yaml')
+            return item.fileType === 'garak-owasp-2025' || item.fileType === 'garak-benchmarks' || k.endsWith('-results.yaml')
                 || k.endsWith('scan_results.summary.json')
                 || k.endsWith('guardrail_eval.summary.json')
                 || k.endsWith('openshift_qa.summary.json')
@@ -1176,7 +1194,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         }
 
         function badgeForType(type) {
-            const labels = {garak: 'Garak', 'garak-owasp-2025': 'OWASP LLM 2025', guidellm: 'GuideLLM', guardrail: 'Guardrails', 'lm-eval': 'lm-eval', 'openshift-qa': 'OpenShift Q&A', text: 'Log', other: 'File'};
+            const labels = {garak: 'Garak', 'garak-benchmarks': 'Garak benchmarks', 'garak-owasp-2025': 'OWASP LLM 2025', guidellm: 'GuideLLM', guardrail: 'Guardrails', 'lm-eval': 'lm-eval', 'openshift-qa': 'OpenShift Q&A', text: 'Log', other: 'File'};
             return `<span class="badge badge-${esc(type)}">${esc(labels[type] || type)}</span>`;
         }
 
@@ -1207,6 +1225,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             const filters = [
                 ['all', 'All'],
                 ['garak', 'Garak'],
+                ['garak-benchmarks', 'Garak benchmarks'],
                 ['garak-owasp-2025', 'OWASP 2025'],
                 ['guardrail', 'Guardrails'],
                 ['openshift-qa', 'OpenShift Q&A'],
@@ -1250,6 +1269,22 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                     renderList();
                 });
             });
+        }
+
+        function renderBenchmarkRows(rows) {
+            if (!Array.isArray(rows)) return '';
+            const body = rows.map(row => {
+                if (row.status === 'missing') {
+                    return `<tr><td>${esc(row.benchmark_id)}</td><td>Missing result</td><td>—</td><td>—</td></tr>`;
+                }
+                const metrics = row.metrics.map(metric =>
+                    `<div>${esc(metric.name)}: ${esc(metric.value)}</div>`).join('');
+                return `<tr><td>${esc(row.benchmark_id)}</td><td>Reported</td><td>${metrics}</td>
+                    <td>${esc(row.provider_id)} · ${esc(row.evaluation_id)}<small>${esc(row.artifact_uri)}</small></td></tr>`;
+            }).join('');
+            return `<section class="card owasp-report"><h3>Selected benchmarks</h3>
+                <table aria-label="Garak benchmark results"><thead><tr><th>Benchmark</th><th>Status</th>
+                <th>Reported metrics</th><th>Evaluation and evidence</th></tr></thead><tbody>${body}</tbody></table></section>`;
         }
 
         function renderOwasp(rows, supplemental) {
@@ -1323,6 +1358,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                     ${payload.text ? `<pre>${esc(payload.text)}</pre>` : ''}
                 </div>
                 ${renderOwasp(payload.owaspRisks, payload.supplementalEvaluations)}
+                ${renderBenchmarkRows(payload.benchmarkRows)}
                 ${profiles ? `<div class="card"><h3>Profiles</h3><table><thead><tr><th>Profile</th><th>Attack success rate</th><th>Attacks</th><th>Gate</th></tr></thead><tbody>${profiles}</tbody></table></div>` : ''}
                 ${probes ? `<div class="card"><h3>${payload.fileType === 'openshift-qa' ? 'Gold vs model answer' : 'Probes'}</h3><table><thead><tr><th>${payload.fileType === 'openshift-qa' ? 'Gold' : 'Profile'}</th><th>${payload.fileType === 'openshift-qa' ? 'Answer' : 'Probe'}</th><th>Attacks</th><th>Success rate</th></tr></thead><tbody>${probes}</tbody></table></div>` : ''}
                 ${table ? `<div class="card"><h3>${payload.fileType === 'openshift-qa' ? 'Questions' : 'Tasks'}</h3><table><thead><tr><th>${payload.fileType === 'openshift-qa' ? 'Question' : 'Task'}</th><th>Metric</th><th>Value</th><th>Rating</th><th>StdErr</th></tr></thead><tbody>${table}</tbody></table></div>` : ''}
@@ -1417,13 +1453,14 @@ def get_data():
         return jsonify({"error": "Server is not configured for S3 access."}), 500
 
     try:
-        if file_key.startswith("modelops/") and "/garak-owasp/" in file_key:
-            match = owasp_view.PATH.fullmatch(file_key)
+        reader = publication_format(file_key)
+        if reader:
+            match = reader.PATH.fullmatch(file_key)
             bucket = resolve_bucket(request.args.get("bucket")) or S3_SECURITY_BUCKET
-            if (not match or match["file"] not in ("manifest.json", owasp_view.SUMMARY)
-                    or bucket not in configured_buckets()):
+            files = ("manifest.json", *benchmark_view.FILES) if reader is benchmark_view else ("manifest.json", owasp_view.SUMMARY)
+            if not match or match["file"] not in files or bucket not in publication_buckets(reader):
                 return jsonify({"error": "No public report at this key."}), 404
-            payload = owasp_view.committed_summary(client, bucket, file_key, match)
+            payload = reader.committed_summary(client, bucket, file_key, match)
         else:
             bucket, content = find_object(client, file_key, request.args.get("bucket"))
             payload = normalize_payload(file_key, bucket, content)

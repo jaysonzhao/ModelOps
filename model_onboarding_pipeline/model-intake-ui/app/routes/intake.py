@@ -10,6 +10,7 @@ from app.config import (
     PIPELINE_NAMESPACE,
     LIFECYCLE_PROFILE,
     DEFAULT_ADVISOR_ENDPOINT,
+    DEFAULT_GPU_ISOLATION_POLICY,
     SELF_INTERNAL_URL,
 )
 from app.kubernetes.model_requests import create_pipeline_run, resolve_evalhub_host
@@ -42,7 +43,7 @@ def _base_form_defaults():
         "request-rate": "",
         "target-ttft": "",
         "target-throughput": "",
-        "gpu-isolation-policy": "dedicated",
+        "gpu-isolation-policy": DEFAULT_GPU_ISOLATION_POLICY,
         "deploy-maas": "false",
         "run-garak-owasp": "false",
         "garak-owasp-profiles": ["factual"],
@@ -126,7 +127,7 @@ def _pipeline_params_from_form(form_data):
 
     tokenizer = form_data.get("model-tokenizer", "").strip()
     model_id = model_uri if model_source == "huggingface" else (tokenizer or model_name)
-    isolation_policy = form_data.get("gpu-isolation-policy", "dedicated") or "dedicated"
+    isolation_policy = form_data.get("gpu-isolation-policy", DEFAULT_GPU_ISOLATION_POLICY) or DEFAULT_GPU_ISOLATION_POLICY
     if isolation_policy not in {"shared", "dedicated", "isolated"}:
         raise ValueError("Unsupported GPU isolation policy.")
     garak_profiles, unknown_profiles = normalize_profile_ids(form_data.get("garak-owasp-profiles"))

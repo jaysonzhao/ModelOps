@@ -8,6 +8,9 @@ MANIFESTS_CONFIGMAP = os.environ.get("MANIFESTS_CONFIGMAP", "mmlu-manifest")
 CUSTOM_MMLU_CONFIGMAP = os.environ.get("CUSTOM_MMLU_CONFIGMAP", "custom-mmlu")
 LIFECYCLE_PROFILE = os.environ.get("LIFECYCLE_PROFILE", "standard-generative-onboarding")
 DEFAULT_ADVISOR_ENDPOINT = os.environ.get("DEFAULT_ADVISOR_ENDPOINT", "")
+DEFAULT_GPU_ISOLATION_POLICY = os.environ.get("DEFAULT_GPU_ISOLATION_POLICY", "dedicated").strip().lower()
+if DEFAULT_GPU_ISOLATION_POLICY not in {"shared", "dedicated", "isolated"}:
+    DEFAULT_GPU_ISOLATION_POLICY = "dedicated"
 SELF_INTERNAL_URL = os.environ.get(
     "SELF_INTERNAL_URL", "http://model-intake.vllm.svc.cluster.local:8080"
 )

@@ -34,6 +34,8 @@ data:
   CUSTOM_MMLU_CONFIGMAP: "custom-mmlu"
   SELF_INTERNAL_URL: "http://model-intake.vllm.svc.cluster.local:8080"
   DEFAULT_S3_ENDPOINT: "http://minio-service.s3-storage.svc.cluster.local:9000"
+  # Preselect sharing for this GPU pool; dedicated/isolated remain available.
+  DEFAULT_GPU_ISOLATION_POLICY: "shared"
   # Set to the same RunPod/agentic-skill endpoint used by the gpu-advisor
   # Task if you want it prefilled in the intake form (still overridable
   # per-submission).

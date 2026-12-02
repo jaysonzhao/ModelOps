@@ -2,6 +2,8 @@
 
 Time-slicing shares GPU compute and does not partition VRAM. The pipeline defaults to dedicated placement; time-slicing requires both `gpu-isolation-policy=shared` and `allow-time-slicing=true`. Use MIG or dedicated GPUs for production workloads.
 
+The intake form's default is controlled by `DEFAULT_GPU_ISOLATION_POLICY`. This demo deployment preselects `shared` for its time-sliced GPU pool; users can still choose dedicated or isolated placement. The underlying Pipeline defaults remain dedicated with time-slicing disabled.
+
 ## How It Works
 
 1. `gpu-advisor` detects models already on the GPU. It recommends time-slicing only after the run explicitly opts into shared isolation and every co-resident workload can be safely managed.

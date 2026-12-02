@@ -242,6 +242,10 @@ def owasp_status(pr):
     if (target.scheme != "s3" or target.path != "/" + key or target.query or target.fragment
             or not re.fullmatch(r"[a-z0-9][a-z0-9.-]+[a-z0-9]", target.netloc)):
         return result
+    if selected_profiles and all(p.startswith("LLM") for p in selected_profiles):
+        report_states = {"evidence_reviewed": "Control evidence reviewed", "evidence_gaps": "Evidence missing for selected risks",
+                         "completed_with_findings": "Findings reported", "partially_scored": "Partially scored"}
+        result["assessment"] = report_states.get(fields.get("scan-state"), "")
     result["uri"] = uri
     try:
         route = custom_api().get_namespaced_custom_object("route.openshift.io", "v1", ns, "routes", "benchmark-viewer")

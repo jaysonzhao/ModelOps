@@ -1,4 +1,7 @@
 {% extends "base.html" %}
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/intake.css') }}">
+{% endblock %}
 {% block content %}
 <div class="page-header">
     <h1>New Model Request</h1>
@@ -199,17 +202,18 @@
             <label><input type="checkbox" name="run-garak-owasp" value="true"
                 aria-describedby="owasp-hint" {% if defaults.get('run-garak-owasp') == 'true' %}checked{% endif %}>
                 Run Garak OWASP LLM Top 10 (2025) scan</label>
-            <p id="owasp-hint" class="form-hint">Choose one or more bounded Garak profiles. The report marks only risks supported by selected probe evidence; other risks remain not assessed.</p>
+            <p id="owasp-hint" class="form-hint">Choose the risks to assess. A selected risk with missing evidence is identified in the report.</p>
             <input type="hidden" name="garak-owasp-profiles-present" value="true">
-            <fieldset style="margin:10px 0 0 24px;padding:0;border:0">
-                <legend style="font-size:13px;font-weight:600;margin-bottom:6px">Profiles to run</legend>
-                {% set selected_garak_profiles = defaults.get('garak-owasp-profiles', ['factual']) %}
-                {% for profile in garak_profiles %}
+            <fieldset id="owasp-risk-options" style="margin:10px 0 0 24px;padding:0;border:0">
+                <legend>OWASP LLM 2025 risks</legend>
+                <button type="button" class="btn btn-outline btn-sm" id="owasp-select-all">Select all 10</button>
+                <button type="button" class="btn btn-outline btn-sm" id="owasp-clear">Clear selection</button>
+                {% for risk in owasp_risks %}
                 <label style="display:block;margin:7px 0;font-weight:500">
-                    <input type="checkbox" name="garak-owasp-profiles" value="{{ profile.id }}" data-label="{{ profile.label }}"
-                        {% if profile.id in selected_garak_profiles %}checked{% endif %}>
-                    {{ profile.label }}
-                    <span class="form-hint" style="display:block;margin-left:24px">{{ profile.description }}</span>
+                    <input type="checkbox" name="garak-owasp-profiles" value="{{ risk.id }}"
+                        data-label="{{ risk.id }} {{ risk.name }}" {% if risk.id in defaults.get('garak-owasp-profiles', []) %}checked{% endif %}>
+                    {{ risk.id }} {{ risk.name }}
+                    <span class="form-hint" style="display:block;margin-left:24px">{{ risk.method }} · {{ risk.evidence }}</span>
                 </label>
                 {% endfor %}
             </fieldset>
@@ -272,9 +276,10 @@
         <div class="card">
             <div class="card-header">Summary</div>
             <div class="card-body" style="font-size:13px">
-                <table style="margin-bottom:16px">
-                    <tr><td style="font-weight:600;padding:4px 16px 4px 0;width:180px">Source Type</td><td id="review-model-source">{{ defaults.get('model-source') or '—' }}</td></tr>
-                    <tr><td style="font-weight:600;padding:4px 16px 4px 0;width:180px">Model</td><td id="review-model-id">{{ defaults.get('model-id') or '—' }}</td></tr>
+                <table class="intake-review">
+                    <colgroup><col class="review-label"><col></colgroup>
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Source Type</td><td id="review-model-source">{{ defaults.get('model-source') or '—' }}</td></tr>
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Model</td><td id="review-model-id">{{ defaults.get('model-id') or '—' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Version</td><td id="review-version">{{ defaults.get('model-version') or '—' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Requester</td><td id="review-requester">{{ defaults.get('requested-by') or '(not set)' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Context Length</td><td id="review-context">{{ defaults.get('context-length') or '—' }}</td></tr>
@@ -284,7 +289,7 @@
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Promotion Path</td><td id="review-promotions">{{ defaults.get('sandbox-namespace', 'vllm') }} → {{ defaults.get('promotion-namespace-0', 'vllm-staging') }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Access</td><td id="review-access">{{ defaults.get('authorized-viewers') or '(not set)' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">OWASP LLM 2025 scan</td><td id="review-owasp">{{ 'Requested' if defaults.get('run-garak-owasp') == 'true' else 'Off' }}</td></tr>
-                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Garak profiles</td><td id="review-owasp-profiles">Factual reliability (OWASP LLM09)</td></tr>
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">OWASP risks</td><td id="review-owasp-profiles">—</td></tr>
                 </table>
             </div>
         </div>
@@ -381,8 +386,8 @@
                     <input type="text" name="s3-endpoint" value="{{ defaults.get('s3-endpoint', 'http://minio.modelops-storage.svc.cluster.local:9000') }}">
                 </div>
                 <div class="form-group">
-                    <label>S3 Bucket</label>
-                    <input type="text" name="s3-bucket" value="{{ defaults.get('s3-bucket', 'compliance-artifact-results') }}">
+                    <label>Security results bucket</label>
+                    <input type="text" name="s3-bucket" value="{{ defaults.get('s3-bucket', '') }}" placeholder="Use pipeline security bucket">
                 </div>
             </div>
             <div class="form-row">
@@ -439,12 +444,13 @@
             setText('review-profile', profileEl.options[profileEl.selectedIndex].text);
         }
         setText('review-access', (accessEl && accessEl.value) || '(not set)');
+        document.getElementById('owasp-risk-options').disabled = !owaspEl.checked;
         const selectedGarakProfiles = owaspProfileEls.filter(function (node) { return node.checked; })
             .map(function (node) { return node.dataset.label; });
         setText('review-owasp', owaspEl.checked ? 'Requested' : 'Off');
         setText('review-owasp-profiles', owaspEl.checked
-            ? (selectedGarakProfiles.length ? selectedGarakProfiles.join(', ') : 'Select at least one profile')
-            : (selectedGarakProfiles.length ? selectedGarakProfiles.join(', ') + ' (not run)' : 'None selected'));
+            ? (selectedGarakProfiles.length ? selectedGarakProfiles.join(', ') : 'Select at least one risk')
+            : 'Off');
 
         const promos = [];
         const sandbox = document.querySelector('[name="sandbox-namespace"]');
@@ -456,6 +462,12 @@
         setText('review-promotions', promos.join(' → '));
     }
 
+    for (const [id, value] of [['owasp-select-all', true], ['owasp-clear', false]]) {
+        document.getElementById(id).addEventListener('click', () => {
+            owaspProfileEls.forEach(node => { node.checked = value; });
+            updateReview();
+        });
+    }
     window.updateIntakeReview = updateReview;
     document.querySelectorAll('.wizard-form input, .wizard-form select, .wizard-form textarea').forEach(function (node) {
         node.addEventListener('input', updateReview);

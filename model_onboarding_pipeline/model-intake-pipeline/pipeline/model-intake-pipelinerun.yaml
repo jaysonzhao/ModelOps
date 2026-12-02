@@ -49,7 +49,7 @@ spec:
   - name: run-garak-owasp
     value: 'false'
   - name: garak-owasp-profiles
-    value: factual
+    value: 'LLM03:2025,LLM09:2025'
   - name: severity-threshold
     value: block
   - name: garak-benchmarks

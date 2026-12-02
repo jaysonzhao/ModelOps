@@ -127,26 +127,39 @@ spec:
         - name: init
           image: registry.access.redhat.com/ubi9/python-311:latest
           command: ["python3", "-c"]
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef: {name: minio-secret, key: minio_root_user}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: {name: minio-secret, key: minio_root_password}
           args:
             - |
               import subprocess, sys
               subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "boto3"])
               import boto3
               from botocore.client import Config
+              from botocore.exceptions import ClientError
               client = boto3.client(
                   "s3",
-                  endpoint_url="http://minio-service.s3-storage.svc.cluster.local:9000",
-                  aws_access_key_id="minio",
-                  aws_secret_access_key="minio123",
+                  endpoint_url="http://minio-service:9000",
                   config=Config(signature_version="s3v4"),
                   region_name="us-east-1",
               )
               for bucket in ("benchmark-results", "compliance-artifact-results", "security-scan-results"):
                   try:
-                      client.create_bucket(Bucket=bucket)
-                      print("Created bucket:", bucket)
-                  except Exception as e:
-                      print("Bucket", bucket, ":", e)
+                      client.head_bucket(Bucket=bucket)
+                  except ClientError as exc:
+                      if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
+                          raise
+                      try:
+                          client.create_bucket(Bucket=bucket)
+                      except ClientError as creation_error:
+                          if creation_error.response["Error"]["Code"] != "BucketAlreadyOwnedByYou":
+                              raise
+                      client.head_bucket(Bucket=bucket)
+                  print("Verified bucket:", bucket)
 EOF
   oc wait -n "$S3_NS" --for=condition=complete job/minio-init-buckets --timeout=180s
   ok "S3 UI: https://$(oc get route -n "$S3_NS" s3-ui-route -o jsonpath='{.spec.host}')"

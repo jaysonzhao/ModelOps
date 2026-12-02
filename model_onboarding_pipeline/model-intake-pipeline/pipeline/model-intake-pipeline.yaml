@@ -214,7 +214,7 @@ spec:
   - name: garak-owasp-profiles
     type: string
     default: factual
-    description: Comma-separated profile IDs selected in the intake UI (factual,promptinject,dan,profanity).
+    description: Comma-separated OWASP 2025 risk IDs or a legacy preset list.
   - default: prompt_injection
     description: 'Shared NeMo Guardrails benchmark ID for both security-scan
 

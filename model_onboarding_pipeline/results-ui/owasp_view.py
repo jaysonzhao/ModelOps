@@ -7,7 +7,7 @@ import re
 
 from garak_owasp_2025 import (
     FRAMEWORK, MAP_VERSION, NATIVE_VERSION, PROBES, PROBE_TAGS, PROFILES, RISKS,
-    normalize_profiles, require,
+    FACTUAL_RISK, SCOPED_MANIFEST, SCOPED_REPORT, normalize_profiles, require, risk_scope, scoped_state,
 )
 
 KIND = "garak-owasp-2025"
@@ -21,6 +21,7 @@ COVERAGE = {
 }
 STATES = {
     "completed": "Completed", "completed_with_findings": "Completed with findings",
+    "evidence_reviewed": "Control evidence reviewed", "evidence_gaps": "Evidence missing for selected risks",
     "partially_scored": "Partially scored", "no_measured_categories": "No measured categories",
 }
 
@@ -37,7 +38,8 @@ def public_json(client, bucket, key, limit):
 def committed_summary(client, bucket, key, match):
     prefix = key[:match.start("file")]
     _, manifest = public_json(client, bucket, prefix + "manifest.json", 128 * 1024)
-    require(manifest.get("schema") == MANIFEST and manifest.get("edition") == "2025"
+    scoped = manifest.get("schema") == SCOPED_MANIFEST
+    require(manifest.get("schema") in (MANIFEST, SCOPED_MANIFEST) and manifest.get("edition") == "2025"
             and manifest.get("intake_uid") == match["intake"]
             and manifest.get("taskrun_uid") == match["task"], "Invalid OWASP publication manifest.")
     files = manifest.get("files")
@@ -51,11 +53,26 @@ def committed_summary(client, bucket, key, match):
     require(type(record.get("bytes")) is int and len(raw) == record["bytes"]
             and hashlib.sha256(raw).hexdigest() == record.get("sha256"),
             "The OWASP summary failed size or SHA-256 verification.")
+    require(summary.get("schema") == (SCOPED_REPORT if scoped else REPORT), "Report schema differs from its manifest.")
     for field in ("edition", "framework", "intake_uid", "model_name", "model_version", "model_digest",
-                  "mapping_version", "garak_run_id", "garak_version", "native_taxonomy", "scan_state",
+                  "mapping_version", "garak_version", "native_taxonomy", "scan_state",
                   "coverage_counts"):
         require(manifest.get(field) and manifest[field] == summary.get(field),
                 f"Manifest and summary disagree on {field}.")
+    if scoped:
+        for field in ("selected_risks", "selected_profiles", "garak_run_id", "report_sha256"):
+            require(field in manifest and field in summary and manifest[field] == summary[field],
+                    f"Manifest and summary disagree on {field}.")
+        native = [f for f in files if f.get("key") == prefix + "native/owasp.report.jsonl"]
+        if summary["garak_run_id"] is None:
+            require(not native, "Control-only manifest refers to a native transcript.")
+        else:
+            require(len(native) == 1 and native[0].get("sha256") == summary["report_sha256"]
+                    and type(native[0].get("bytes")) is int and native[0]["bytes"] > 0,
+                    "Native transcript identity differs from the report.")
+    else:
+        require(manifest.get("garak_run_id") and manifest["garak_run_id"] == summary.get("garak_run_id"),
+                "Manifest and summary disagree on garak_run_id.")
     if "selected_profiles" in manifest:
         require(manifest["selected_profiles"] == summary.get("selected_profiles"),
                 "Manifest and summary disagree on selected profiles.")
@@ -63,12 +80,27 @@ def committed_summary(client, bucket, key, match):
 
 
 def normalize(data):
-    require(isinstance(data, dict) and data.get("schema") == REPORT and data.get("edition") == "2025"
+    require(isinstance(data, dict) and data.get("schema") in (REPORT, SCOPED_REPORT) and data.get("edition") == "2025"
             and data.get("framework") == FRAMEWORK and data.get("mapping_version") == MAP_VERSION
             and data.get("garak_version") == NATIVE_VERSION, "Unsupported OWASP report edition or mapping.")
     require(isinstance(data.get("model_digest"), str)
             and re.fullmatch(r"sha256:[0-9a-f]{64}", data["model_digest"]), "Invalid ModelCar digest.")
-    selected_profiles = normalize_profiles(data.get("selected_profiles"))
+    scope = None
+    if data["schema"] == SCOPED_REPORT:
+        scope = risk_scope(data.get("selected_risks"))
+        require(scope is not None and data.get("selected_risks") == scope, "Invalid or noncanonical risk selection.")
+        selected_profiles = ["factual"] if FACTUAL_RISK in scope else []
+        require(data.get("selected_profiles") == selected_profiles, "Native profiles differ from the risk selection.")
+        run, sha = data.get("garak_run_id"), data.get("report_sha256")
+        if selected_profiles:
+            require(isinstance(run, str) and run.strip() and isinstance(sha, str)
+                    and re.fullmatch(r"[0-9a-f]{64}", sha), "Missing native Garak identity.")
+        else:
+            require("garak_run_id" in data and "report_sha256" in data and run is None and sha is None,
+                    "Unexpected native identity for a control-only report.")
+    else:
+        require("selected_risks" not in data, "Legacy report includes unsupported selection metadata.")
+        selected_profiles = normalize_profiles(data.get("selected_profiles"))
     selected_probes = {probe for profile in selected_profiles for probe in PROFILES[profile]["probes"]}
     rows = data.get("categories")
     require(isinstance(rows, list) and len(rows) == len(RISKS) and all(
@@ -76,7 +108,10 @@ def normalize(data):
         "Expected ten OWASP 2025 risk rows.")
     by_id = {r["risk_id"]: r for r in rows}
     require(by_id.keys() == RISKS.keys(), "Wrong or duplicate OWASP risk IDs.")
-    counts = dict.fromkeys(COVERAGE, 0)
+    labels = dict(COVERAGE)
+    if scope is not None:
+        labels.update(not_selected="Not selected", not_assessed="Selected · evidence missing")
+    counts = dict.fromkeys(labels, 0)
     visible = []
     seen = set()
     unscored = 0
@@ -110,7 +145,13 @@ def normalize(data):
         excluded = any(c["outcome"] == "not_applicable" for c in controls)
         require(not excluded or (not native and all(c["outcome"] == "not_applicable" for c in controls)),
                 "Contradictory scope evidence.")
-        if any(e["evaluated"] for e in evaluated):
+        requested = scope is None or risk in scope
+        if scope is not None:
+            require(row.get("requested") is requested, "Risk row differs from requested selection.")
+        if not requested:
+            require(not native and not controls, "Unselected risk contains evidence.")
+            status = "not_selected"
+        elif any(e["evaluated"] for e in evaluated):
             status = "measured"
         elif excluded:
             status = "not_applicable"
@@ -120,8 +161,13 @@ def normalize(data):
         counts[status] += 1
         findings = any(e["findings"] for e in evaluated) or any(c["outcome"] == "finding" for c in controls)
         any_findings |= findings
-        visible.append({"id": risk, "name": name, "status": COVERAGE[status],
+        if scope is not None:
+            outcome = findings if status in ("measured", "control_evidence_only") else None
+            require(row.get("has_observed_findings") is outcome, "Risk findings disagree with evidence.")
+        visible.append({"id": risk, "name": name, "status": labels[status],
                         "evaluations": evaluated, "controls": controls})
+        if scope is not None:
+            visible[-1]["requested"] = requested
     supplemental = []
     supplemental_counts = {}
     raw_supplemental = data.get("supplemental_evaluations", [])
@@ -159,17 +205,24 @@ def normalize(data):
         expected = "no_measured_categories"
     elif counts["measured"] and unscored:
         expected = "partially_scored"
+    if scope is not None:
+        expected = scoped_state(counts, any_findings, unscored)
+        required_pairs = {pair for pair, risk in PROBES.items() if risk == FACTUAL_RISK and risk in scope}
+        require(seen == required_pairs and not supplemental, "Native evidence differs from the requested risks.")
     require(state == expected and data.get("coverage_counts") == counts
             and data.get("any_observed_findings") is any_findings
             and data.get("unscored_outputs") == unscored, "Inconsistent OWASP coverage or scan status.")
     profile_labels = [PROFILES[profile]["label"] for profile in selected_profiles]
-    metadata = (("Scan status", STATES[state]), ("Selected profiles", ", ".join(profile_labels)),
+    metadata = (("Scan status", STATES[state]),
+                ("Selected profiles" if scope is None else "Garak execution", ", ".join(profile_labels) or "No live Garak run"),
                 ("Model version", data.get("model_version")),
                 ("ModelCar digest", data["model_digest"]), ("Intake UID", data.get("intake_uid")),
                 ("Garak version", data["garak_version"]), ("Native taxonomy", data.get("native_taxonomy")),
                 ("Mapping", data["mapping_version"]), ("Unscored outputs", unscored))
+    if scope is not None:
+        metadata = (("Requested OWASP risks", f"{len(scope)} of {len(RISKS)} · " + ", ".join(scope)),) + metadata
     return {"fileType": KIND, "title": FRAMEWORK, "model": data.get("model_name"), "passed": None,
             "meta": [{"label": k, "value": v} for k, v in metadata], "owaspRisks": visible,
             "supplementalEvaluations": supplemental,
             "metrics": [{"label": label, "value": counts[k], "display": str(counts[k]), "unit": ""}
-                        for k, label in COVERAGE.items()]}
+                        for k, label in labels.items()]}

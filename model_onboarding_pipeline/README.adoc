@@ -21,10 +21,10 @@ The pipeline:
 * *Scores prompt injection* with the same labeled allow/block test twice: once
   through passthrough NeMo rails (baseline) and once through DeBERTa input
   rails, via `POST /v1/guardrail/checks` on a live NemoGuardrails Service.
-* *Optionally evaluates* selected Garak profiles. The intake checkbox is off by default;
-  users can select factual reliability, PromptInject, DAN jailbreak, and supplemental
-  profanity probes. Reports record selected profiles, map only reviewed probe evidence to
-  OWASP 2025 risks, and leave untested categories as *Not assessed*.
+* *Assesses selected OWASP LLM 2025 risks.* The intake form starts with the scan off.
+  Select any of the ten risks individually or select all. LLM09 runs bounded Garak factual
+  checks. The other nine review scoped control observations or attestations. The report
+  distinguishes missing evidence, a justified scope exclusion, and an unselected risk.
 * *Advises on GPU placement*, automatically recommending (and applying) NVIDIA GPU
   time-slicing so a new model can safely co-reside on a GPU that is already in use.
 * *Requires human approval* before promoting the model into a "staging" (models-as-a-service)
@@ -316,7 +316,7 @@ oc apply -f model-intake-pipeline/pipeline/deploy-maas-task.yaml
 oc apply -f model-intake-pipeline/pipeline/model-intake-promotion.yaml
 oc apply -f model-intake-pipeline/dispatcher/dispatcher.yaml
 # Build/install the optional Garak scanner image and install its Task
-PIPELINE_NS=vllm bash owasp-scan/install-scanner.sh --build
+OWASP_SCANNER_IMAGE= PIPELINE_NS=vllm bash owasp-scan/install-scanner.sh --build
 # Apply the sandbox Pipeline last, after all referenced Tasks exist
 oc apply -f model-intake-pipeline/pipeline/model-intake-pipeline.yaml
 ----
@@ -378,10 +378,9 @@ oc apply -f results-ui/deployment.yaml
 +
 * **Model section:** Select Hugging Face or a supported URI source, provide the source
   identifier/URI, and confirm the model name and version.
-* **Garak option:** Select **Run Garak OWASP LLM Top 10 (2025) scan**, then choose one or
-  more profiles. Factual reliability is preselected; PromptInject and DAN exercise the
-  LLM01 prompt-injection/jailbreak subset. Profanity is supplemental and is not counted as
-  OWASP Top 10 coverage. The mandatory NeMo prompt-injection checks still run separately.
+* Enable **Run Garak OWASP LLM Top 10 (2025) scan** under Governance to choose risks.
+  Use **Select all 10** to request the full list. The review page lists the selected IDs.
+  Each report identifies live evaluations, control evidence, and selected risks with missing evidence.
 * **GPU Advisor section:** Adjust `context-length` and `concurrency` to match your
   hardware.
 * Leave other fields at their defaults unless you need to customize.
@@ -398,10 +397,16 @@ promotion run automatically.
 Create a PipelineRun YAML (see `model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml`
 for a template) and apply it:
 
-To exercise the optional OWASP path, set `run-garak-owasp` to `true` in a copy of that
-root PipelineRun and set `garak-owasp-profiles` to a comma-separated selection such as
-`factual,promptinject,dan`. Supported IDs are `factual`, `promptinject`, `dan`, and
-`profanity`. Do not set these sandbox scan parameters on the child promotion PipelineRun.
+Set `run-garak-owasp` to `"true"` on the root PipelineRun and set `garak-owasp-profiles`
+to a CSV value such as `LLM03:2025,LLM09:2025`. A selection can contain any or all of
+the ten official IDs. Existing callers can continue to send a legacy preset list. Each
+request uses one ID format. The sandbox assessment finishes before teardown and promotion.
+The selected risks appear in the summary, manifest, exported HTML and results viewer.
+For a selected control profile, the report shows an evidence gap when the trusted producer
+has omitted a measurement and no complete record covers that risk. Other selected risks
+keep their results. Invalid values or a document for a different model or intake cause
+validation to fail.
+
 
 [source,sh,role=execute]
 ----
@@ -458,7 +463,7 @@ tkn pipelinerun logs <pipelinerun-name> -n vllm -f
 
 | `garak-owasp-profiles`
 | `factual`
-| Comma-separated profile IDs: `factual`, `promptinject`, `dan`, `profanity`; profanity is supplemental and not mapped to an OWASP risk
+| Comma-separated OWASP LLM 2025 risk IDs. Values such as `LLM03:2025,LLM09:2025` select individual risks. The definition retains its historical default for older direct submissions.
 
 | `source-revision`
 | *(empty)*

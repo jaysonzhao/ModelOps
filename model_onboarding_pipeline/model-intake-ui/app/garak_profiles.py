@@ -1,5 +1,11 @@
 """Allowlisted Garak profiles exposed by the model intake form."""
 
+import json
+from pathlib import Path
+
+OWASP_RISKS = json.loads(Path(__file__).with_name("owasp_risks.json").read_text(encoding="utf-8"))
+RISK_IDS = tuple(r["id"] for r in OWASP_RISKS)
+
 GARAK_PROFILES = (
     {
         "id": "factual",
@@ -33,7 +39,7 @@ def normalize_profile_ids(values):
     elif isinstance(values, str):
         raw = values.split(",")
     else:
-        raw = list(values)
+        raw = [item for value in values for item in str(value).split(",")]
 
     selected = set()
     unknown = []
@@ -41,13 +47,15 @@ def normalize_profile_ids(values):
         item = str(value).strip()
         if not item:
             continue
-        if item not in PROFILE_IDS:
+        if item not in RISK_IDS and item not in PROFILE_IDS:
             if item not in unknown:
                 unknown.append(item)
         else:
             selected.add(item)
 
-    return [profile_id for profile_id in PROFILE_IDS if profile_id in selected], unknown
+    if selected.intersection(RISK_IDS) and selected.intersection(PROFILE_IDS):
+        unknown.append("mixed risk IDs and legacy profiles")
+    return [key for key in (*RISK_IDS, *PROFILE_IDS) if key in selected], unknown
 
 
 def profile_labels(values, default=None):
@@ -55,4 +63,5 @@ def profile_labels(values, default=None):
     if not selected and default:
         selected, _ = normalize_profile_ids(default)
     labels = {profile["id"]: profile["label"] for profile in GARAK_PROFILES}
+    labels.update({r["id"]: r["id"] + " " + r["name"] for r in OWASP_RISKS})
     return [labels[profile_id] for profile_id in selected]

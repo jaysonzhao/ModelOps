@@ -10,7 +10,11 @@ import subprocess
 import sys
 from contextlib import closing
 
-from garak_owasp_2025 import PROFILES, PROBES, convert, normalize_profiles, read_native, require, write_json
+from control_profiles import evaluate_observations
+from garak_owasp_2025 import (
+    FACTUAL_RISK, PROFILES, RISKS, SCOPED_MANIFEST, SCOPED_REPORT, convert,
+    normalize_profiles, read_native, require, risk_scope, write_json,
+)
 
 def env(name):
     return os.environ[name]
@@ -27,14 +31,20 @@ def write(path, value):
     path.write_text(value, encoding="utf-8")
 
 
-def controls_for(path, intake_uid, digest):
+def controls_for(path, intake_uid, digest, scope=None):
     if not path.exists():
         return []
     value = json.loads(path.read_bytes())
     require(isinstance(value, dict) and value.get("schema") == "modelops-control-evidence/1"
             and value.get("intake_uid") == intake_uid and value.get("model_digest") == digest
-            and isinstance(value.get("controls"), list), "Control evidence belongs to another assessment.")
-    return value["controls"]
+            and isinstance(value.get("controls", []), list), "Control evidence belongs to another assessment.")
+    controls = list(value.get("controls", []))
+    if scope is not None:
+        require(all(isinstance(c, dict) and isinstance(c.get("risk_id"), str) and c["risk_id"] in RISKS
+                    for c in controls), "Invalid risk in control attestations.")
+        controls = [c for c in controls if c["risk_id"] in scope]
+        controls.extend(evaluate_observations(value.get("observations", []), scope, digest))
+    return controls
 
 
 def identity():
@@ -76,15 +86,34 @@ def identity():
     return meta["uid"], meta["generation"], digests.pop(), uri
 
 
+def finish_summary(directory, digest, profiles, scope, native=None, run=None, sha=None):
+    uid = identifier("INTAKE_UID")
+    controls = controls_for(Path("/var/run/modelops-evidence/controls.json"), uid, digest, scope)
+    ctx = {"schema": "modelops-evidence/1", "intake_uid": uid, "model_name": identifier("MODEL_NAME"),
+           "model_version": env("MODEL_VERSION"), "model_digest": digest, "garak_run_id": run,
+           "report_sha256": sha, "selected_profiles": profiles, "controls": controls}
+    if scope is not None:
+        ctx["selected_risks"] = scope
+    report = convert(native, ctx, uid, digest, "intake")
+    write_json(directory / "verified-evidence.json", ctx)
+    write_json(directory / "scan_results.summary.json", report)
+    return report
+
+
 def execute(directory):
     from importlib.metadata import version
     import requests
     model, ns = identifier("MODEL_NAME"), identifier("SANDBOX_NS")
-    selected_profiles = normalize_profiles(os.environ.get("GARAK_PROFILES", "factual"))
+    selection = os.environ.get("GARAK_PROFILES", "factual")
+    scope = risk_scope(selection)
+    before = identity()
+    if scope is not None and FACTUAL_RISK not in scope:
+        # No inference requests or native transcript for a control-evidence assessment.
+        return finish_summary(directory, before[2], [], scope)
+    selected_profiles = normalize_profiles(selection) if scope is None else ["factual"]
     probe_names = list(dict.fromkeys(
         probe for profile in selected_profiles for probe in PROFILES[profile]["probes"]
     ))
-    before = identity()
     url = f"http://{model}-predictor.{ns}.svc.cluster.local:8080/v1"
     with requests.Session() as session:
         session.trust_env = False
@@ -112,15 +141,8 @@ def execute(directory):
     require(identity() == before, "The deployment or ModelCar changed during the scan.")
     native = directory / "owasp.report.jsonl"
     run, sha, _ = read_native(native, "intake", selected_profiles)
-    ctx = {"schema": "modelops-evidence/1", "intake_uid": identifier("INTAKE_UID"), "model_name": model,
-           "model_version": env("MODEL_VERSION"), "model_digest": before[2], "garak_run_id": run,
-           "report_sha256": sha, "selected_profiles": selected_profiles,
-           "controls": controls_for(Path("/var/run/modelops-evidence/controls.json"),
-                                    identifier("INTAKE_UID"), before[2])}
-    write_json(directory / "verified-evidence.json", ctx)
-    value = convert(native, ctx, ctx["intake_uid"], before[2], "intake")
-    write_json(directory / "scan_results.summary.json", value)
-    return value
+    return finish_summary(directory, before[2], selected_profiles, scope, native, run, sha)
+
 
 
 def html_report(report):
@@ -134,9 +156,16 @@ def html_report(report):
             evidence.append(f'{esc(e["probe"])} · {e["fails"]} / {total} · {rate} · {e["nones"]} unscored')
         for c in row["control_evidence"]:
             evidence.append(f'{esc(c["id"])} · {esc(c["outcome"])} · {esc(c["reason"])}')
+        label = row["coverage_status"].replace("_", " ")
+        if row.get("requested") and row["coverage_status"] == "not_assessed":
+            label = "Selected · evidence missing"
         rows.append(f'<tr><th>{esc(row["risk_id"])} {esc(row["name"])}</th>'
-                    f'<td>{esc(row["coverage_status"].replace("_", " "))}</td><td>{"<br>".join(evidence) or "—"}</td></tr>')
+                    f'<td>{esc(label)}</td><td>{"<br>".join(evidence) or "—"}</td></tr>')
     title = esc(report["framework"])
+    scope = report.get("selected_risks")
+    selection_line = ""
+    if scope is not None:
+        selection_line = f'<p>Requested OWASP risks ({len(scope)}/10) · {esc(", ".join(scope))}</p>'
     profile_labels = [PROFILES[item]["label"] for item in report.get("selected_profiles", [])]
     supplemental_rows = []
     for item in report.get("supplemental_evaluations", []):
@@ -148,7 +177,7 @@ def html_report(report):
         )
     return (f'<!doctype html><html lang="en"><meta charset="utf-8"><title>{title}</title><h1>{title}</h1>'
             f'<p>{esc(report["model_name"])} · {esc(report["model_digest"])} · {esc(report["scan_state"])}</p>'
-            f'<p>Selected profiles: {esc(", ".join(profile_labels) or "Legacy factual profile")}</p>'
+            f'{selection_line}<p>Garak profiles · {esc(", ".join(profile_labels) or ("No live Garak run" if scope is not None else "Legacy factual profile"))}</p>'
             f'<p>Garak {esc(report["garak_version"])} · {esc(report["native_taxonomy"])} · {esc(report["mapping_version"])}</p>'
             '<table><thead><tr><th>Risk</th><th>Coverage</th><th>Evidence</th></tr></thead>'
             f'<tbody>{"".join(rows)}</tbody></table>'
@@ -173,6 +202,8 @@ def upload(client, bucket, prefix, name, path):
     client.upload_file(str(path), bucket, key)
     with closing(client.get_object(Bucket=bucket, Key=key)["Body"]) as stored:
         require(fingerprint(stored) == expected, "S3 verification failed for " + name)
+    if name == "manifest.json":
+        print(f"Verified OWASP report: s3://{bucket}/{key}", flush=True)
     return {"key": key, "bytes": expected[0], "sha256": expected[1]}
 
 
@@ -192,27 +223,38 @@ def publish(directory):
         raise ValueError("Scanner did not complete. See the restricted diagnostic and TaskRun log.")
     summary = directory / "scan_results.summary.json"
     data = json.loads(summary.read_text())
+    require(data.get("intake_uid") == intake, "OWASP report belongs to another intake.")
     if data.get("scan_state") == "no_measured_categories":
         require(any(item.get("total_evaluated", 0) > 0
                     for item in data.get("supplemental_evaluations", [])),
                 "No selected Garak profile emitted a usable evaluation.")
     rendered = directory / "report.html"
     write(rendered, html_report(data))
-    files = [upload(client, bucket, prefix, dest, directory / src) for dest, src in
-             (("native/owasp.report.jsonl", "owasp.report.jsonl"), ("report.html", "report.html"),
-              ("scan_results.summary.json", summary.name))]
+    scoped = data.get("schema") == SCOPED_REPORT
+    files = []
+    if not scoped or data.get("garak_run_id") is not None:
+        native = upload(client, bucket, prefix, "native/owasp.report.jsonl", directory / "owasp.report.jsonl")
+        if scoped:
+            require(native["sha256"] == data.get("report_sha256"), "Native report differs from the summary.")
+        files.append(native)
+    files.append(upload(client, bucket, prefix, "report.html", rendered))
+    files.append(upload(client, bucket, prefix, "scan_results.summary.json", summary))
     fields = ("edition", "framework", "mapping_version", "native_taxonomy", "garak_version", "garak_run_id",
               "scan_state", "coverage_counts", "model_digest", "model_name", "model_version", "intake_uid",
               "selected_profiles")
     manifest = {k: data[k] for k in fields}
     manifest.update(schema="modelops-owasp-manifest/2", taskrun_uid=task, files=files)
+    if scoped:
+        manifest.update(schema=SCOPED_MANIFEST, selected_risks=data["selected_risks"],
+                        report_sha256=data["report_sha256"])
     path = directory / "manifest.json"
     write_json(path, manifest)
     record = upload(client, bucket, prefix, "manifest.json", path)
     write(Path(env("REPORT_RESULT")), "s3://" + bucket + "/" + record["key"])
     write(Path(env("STATE_RESULT")), data["scan_state"])
     write(Path(env("COVERAGE_RESULT")), json.dumps(data["coverage_counts"], separators=(",", ":")))
-    require(data["scan_state"] in ("completed", "completed_with_findings", "no_measured_categories"),
+    require(data["scan_state"] in ("completed", "completed_with_findings", "no_measured_categories",
+                                   "evidence_reviewed", "evidence_gaps"),
             "Partial report is published. The selected assessment requires complete scoring.")
 
 

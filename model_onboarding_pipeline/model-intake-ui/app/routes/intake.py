@@ -14,7 +14,7 @@ from app.config import (
     SELF_INTERNAL_URL,
 )
 from app.kubernetes.model_requests import create_pipeline_run, resolve_evalhub_host
-from app.garak_profiles import GARAK_PROFILES, normalize_profile_ids
+from app.garak_profiles import OWASP_RISKS, normalize_profile_ids
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ def _base_form_defaults():
         "promotion-namespace-0": "vllm-staging",
         "promotion-namespace-1": "",
         "s3-endpoint": "http://minio-service.s3-storage.svc.cluster.local:9000",
-        "s3-bucket": "benchmark-results",
+        "s3-bucket": "",
         "scan-s3-secret-name": "scan-s3-credentials",
         "result-s3-secret-name": "result-s3-credentials",
         "advisor-endpoint": DEFAULT_ADVISOR_ENDPOINT,
@@ -198,7 +198,7 @@ def _pipeline_params_from_form(form_data):
 @intake_bp.route("/")
 def intake_form():
     return render_template(
-        "intake/wizard.html", defaults=_base_form_defaults(), garak_profiles=GARAK_PROFILES,
+        "intake/wizard.html", defaults={**_base_form_defaults(), "garak-owasp-profiles": []}, owasp_risks=OWASP_RISKS,
         errors=[], error_fields=set(), start_step=0, active_page="intake",
     )
 
@@ -218,10 +218,11 @@ def submit():
         field_errors.append(("model-name", "Model Name is required."))
 
     selected_profiles, unknown_profiles = normalize_profile_ids(form_data.get("garak-owasp-profiles"))
+    form_data["garak-owasp-profiles"] = selected_profiles
     if unknown_profiles:
-        field_errors.append(("garak-owasp-profiles", "Choose only the listed Garak profiles."))
+        field_errors.append(("garak-owasp-profiles", "Choose OWASP 2025 risk IDs or a legacy Garak preset selection. Use one format per request."))
     elif form_data.get("run-garak-owasp") == "true" and not selected_profiles:
-        field_errors.append(("garak-owasp-profiles", "Select at least one Garak profile or turn the OWASP scan off."))
+        field_errors.append(("garak-owasp-profiles", "Select at least one OWASP 2025 risk or turn the scan off."))
 
     if field_errors:
         error_fields = {field for field, _ in field_errors}
@@ -232,7 +233,7 @@ def submit():
         return render_template(
             "intake/wizard.html",
             defaults=form_data,
-            garak_profiles=GARAK_PROFILES,
+            owasp_risks=OWASP_RISKS,
             errors=errors,
             error_fields=error_fields,
             start_step=start_step,
@@ -250,7 +251,7 @@ def submit():
         return render_template(
             "intake/wizard.html",
             defaults=form_data,
-            garak_profiles=GARAK_PROFILES,
+            owasp_risks=OWASP_RISKS,
             errors=["Could not create pipeline run: {}".format(exc)],
             error_fields=set(),
             start_step=3,

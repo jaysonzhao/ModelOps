@@ -40,6 +40,42 @@ class OptInTests(unittest.TestCase):
                 self.assertEqual(client.post("/intake/submit", data=data).status_code, 302)
                 self.assertEqual(create.call_args.args[1]["run-garak-owasp"], expected)
 
+    def test_all_risks_and_submission(self):
+        from app.garak_profiles import OWASP_RISKS
+        from werkzeug.datastructures import MultiDict
+        client = self.app.test_client()
+        html = client.get("/intake/").get_data(as_text=True)
+        ids = [r["id"] for r in OWASP_RISKS]
+        self.assertEqual(len(ids), 10)
+        self.assertEqual(html.count('type="checkbox" name="garak-owasp-profiles"'), 10)
+        for r in OWASP_RISKS:
+            self.assertIn(r["id"] + " " + r["name"], html)
+        marker = {"run-garak-owasp": "true", "garak-owasp-profiles-present": "true"}
+        with patch.object(intake, "create_pipeline_run") as create, patch.object(intake, "resolve_evalhub_host", return_value=""):
+            for scope in [[ids[3]], ids[::-1], [ids[8], ids[2], ids[2]]]:
+                form = MultiDict(marker)
+                form.setlist("garak-owasp-profiles", scope)
+                self.assertEqual(client.post("/intake/submit", data=form).status_code, 302)
+                params = create.call_args.args[1]
+                self.assertEqual(params["run-garak-owasp"], "true")
+                self.assertEqual(params["garak-owasp-profiles"], ",".join(key for key in ids if key in scope))
+                self.assertNotIn("security-s3-bucket", params)
+            self.assertEqual(client.post("/intake/submit", data=marker).status_code, 400)
+            for invalid in ("LLM11:2025", "LLM01:2023", "LLM09:2025,factual"):
+                self.assertEqual(client.post("/intake/submit", data={**marker, "garak-owasp-profiles": invalid}).status_code, 400)
+            old = client.post("/intake/submit", data={"run-garak-owasp": "true"})
+            self.assertEqual(old.status_code, 302)
+            self.assertEqual(create.call_args.args[1]["garak-owasp-profiles"], "factual")
+            off = client.post("/intake/submit", data={"garak-owasp-profiles-present": "true"})
+            self.assertEqual(off.status_code, 302)
+            self.assertEqual(create.call_args.args[1]["run-garak-owasp"], "false")
+        invalid_form = MultiDict({**marker, "model-id": ""})
+        invalid_form.setlist("garak-owasp-profiles", [ids[0], ids[6]])
+        returned = client.post("/intake/submit", data=invalid_form)
+        self.assertEqual(returned.status_code, 400)
+        for i in (0, 6):
+            self.assertIn(f'data-label="{ids[i]} {OWASP_RISKS[i]["name"]}" checked', returned.get_data(as_text=True))
+
     def test_invalid_form_redisplay(self):
         client = self.app.test_client()
         for supplied in ({}, {"run-garak-owasp": "true"}):
@@ -48,6 +84,15 @@ class OptInTests(unittest.TestCase):
             box = Checkbox()
             box.feed(response.get_data(as_text=True))
             self.assertEqual("checked" in box.value, bool(supplied))
+
+    def test_csv_selection_survives_validation_error(self):
+        response = self.app.test_client().post("/intake/submit", data={
+            "model-id": "", "run-garak-owasp": "true", "garak-owasp-profiles": "LLM09:2025,LLM03:2025"
+        })
+        self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertIn('data-label="LLM03:2025 Supply Chain" checked', html)
+        self.assertIn('data-label="LLM09:2025 Misinformation" checked', html)
 
     def test_old_request_and_report_link(self):
         pr = {"metadata": {"name": "model", "namespace": "vllm", "uid": "intake-123"}, "spec": {}}
@@ -69,7 +114,9 @@ class OptInTests(unittest.TestCase):
             task["status"]["results"][0]["value"] = uri.replace("intake-123", "other")
             self.assertNotIn("url", model_requests.owasp_status(pr))
             task["metadata"]["ownerReferences"][0]["uid"] = "other"
-            self.assertEqual(model_requests.owasp_status(pr), {"label": "Pending"})
+            pending = model_requests.owasp_status(pr)
+            self.assertEqual(pending["label"], "Pending")
+            self.assertEqual(pending["profiles"], ["Factual reliability (OWASP LLM09)"])
 
 
 if __name__ == "__main__":

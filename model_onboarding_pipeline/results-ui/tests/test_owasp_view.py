@@ -34,7 +34,8 @@ class Storage:
 
 def publication(store, missing=0):
     records = [{"entry_type": "init", "run": "garak-run", "garak_version": "0.15.0"}]
-    for i, (probe, detector) in enumerate(PROBES):
+    factual = [pair for pair, risk in PROBES.items() if risk == "LLM09:2025"]
+    for i, (probe, detector) in enumerate(factual):
         fails = 0 if i else 2
         nones = missing if i else 0
         records.append({"entry_type": "eval", "probe": probe, "detector": detector,

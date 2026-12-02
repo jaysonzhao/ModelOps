@@ -110,6 +110,36 @@ def normalize_profiles(value):
     return [profile for profile in PROFILES if profile in selected]
 
 
+SCOPED_REPORT = "modelops-owasp-report/3"
+SCOPED_MANIFEST = "modelops-owasp-manifest/3"
+FACTUAL_RISK = "LLM09:2025"
+
+
+def risk_scope(value):
+    """Return ordered official risk IDs, or None for a recognized legacy preset list."""
+    if value is None:
+        return None
+    raw = value.split(",") if isinstance(value, str) else value
+    require(isinstance(raw, (list, tuple)) and all(isinstance(v, str) for v in raw),
+            "Expected OWASP risk IDs or legacy profile IDs.")
+    tokens = {v.strip() for v in raw if v.strip()}
+    require(tokens, "Select at least one OWASP risk or legacy profile.")
+    if tokens <= PROFILES.keys():
+        return None
+    require(tokens <= RISKS.keys(), "Unknown risk ID or mixed OWASP risk IDs and legacy profiles.")
+    return [risk for risk in RISKS if risk in tokens]
+
+
+def scoped_state(counts, findings, unscored):
+    if unscored:
+        return "partially_scored"
+    if findings:
+        return "completed_with_findings"
+    if counts["not_assessed"]:
+        return "evidence_gaps"
+    return "completed" if counts["measured"] else "evidence_reviewed"
+
+
 def read_native(path, mode, selected_profiles=None):
     run = None
     completed = False
@@ -202,8 +232,25 @@ def convert(report, context, intake_uid, model_digest, mode):
             context.get("intake_uid") == intake_uid, "Wrong intake UID")
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", model_digest) and
             context.get("model_digest") == model_digest, "Wrong model digest")
-    selected_profiles = normalize_profiles(context.get("selected_profiles"))
-    run, file_hash, evals = read_native(report, mode, selected_profiles)
+    scope = risk_scope(context.get("selected_risks"))
+    if "selected_risks" in context:
+        require(scope is not None, "A scoped report needs explicit OWASP risk IDs.")
+    if scope is None:
+        selected_profiles = normalize_profiles(context.get("selected_profiles"))
+    else:
+        selected_profiles = ["factual"] if FACTUAL_RISK in scope else []
+        require(context.get("selected_profiles", selected_profiles) == selected_profiles,
+                "Native profile selection differs from the requested risk scope.")
+    if selected_profiles:
+        require(report is not None, "The selected live profile requires its native report.")
+        run, file_hash, evals = read_native(report, mode, selected_profiles)
+        if scope is not None:
+            expected = {pair for pair, risk in PROBES.items() if risk == FACTUAL_RISK}
+            require(evals.keys() == expected and all(e["total_evaluated"] > 0 for e in evals.values()),
+                    "Missing or unexpected factual evaluation.")
+    else:
+        require(report is None, "A control-only assessment cannot attach a native Garak run.")
+        run, file_hash, evals = None, None, {}
     require(context.get("garak_run_id") == run and context.get("report_sha256") == file_hash,
             "Native report differs from the trusted run record")
     controls = read_controls(context)
@@ -229,13 +276,16 @@ def convert(report, context, intake_uid, model_digest, mode):
     any_findings = False
     for risk, (title, _, _) in RISKS.items():
         native = by_risk[risk]
-        control = controls[risk]
+        requested = scope is None or risk in scope
+        control = controls[risk] if requested else []
         applicable = [c for c in control if c["outcome"] != "not_applicable"]
         if any(c["outcome"] == "not_applicable" for c in control):
             require(not native and not applicable,
                     f"Conflicting not-applicable and in-scope evidence for {risk}")
         measured = any(e["total_evaluated"] > 0 for e in native)
-        if measured:
+        if not requested:
+            coverage = "not_selected"
+        elif measured:
             coverage = "measured"
         elif applicable:
             coverage = "control_evidence_only"
@@ -249,6 +299,8 @@ def convert(report, context, intake_uid, model_digest, mode):
         rows.append({"risk_id": risk, "name": title, "coverage_status": coverage,
                      "has_observed_findings": findings if measured or applicable else None,
                      "garak_evaluations": native, "control_evidence": control})
+        if scope is not None:
+            rows[-1]["requested"] = requested
     result = mapping()
     del result["risks"], result["reviewed_probe_pairs"]
     counts = {status: sum(row["coverage_status"] == status for row in rows)
@@ -270,6 +322,10 @@ def convert(report, context, intake_uid, model_digest, mode):
                    "garak_run_id": run, "report_sha256": file_hash, "coverage_counts": counts,
                    "selected_profiles": selected_profiles, "categories": rows,
                    "supplemental_evaluations": supplemental, "unmapped_pairs": unmapped})
+    if scope is not None:
+        counts["not_selected"] = len(RISKS) - len(scope)
+        result.update(schema=SCOPED_REPORT, selected_risks=scope,
+                      scan_state=scoped_state(counts, any_findings, unscored))
     return result
 
 
@@ -306,9 +362,9 @@ def main():
     if args.print_map:
         write_json(args.output, mapping())
         return
-    if not all((args.report, args.context, args.intake_uid, args.model_digest)):
-        cli.error("conversion requires --report, --context, --intake-uid and --model-digest")
-    if args.output and args.output.resolve() in {args.report.resolve(), args.context.resolve()}:
+    if not all((args.context, args.intake_uid, args.model_digest)):
+        cli.error("conversion requires --context, --intake-uid and --model-digest")
+    if args.output and args.output.resolve() in {p.resolve() for p in (args.report, args.context) if p}:
         cli.error("choose a distinct output file")
     context = json.loads(args.context.read_text(encoding="utf-8"))
     write_json(args.output, convert(args.report, context, args.intake_uid, args.model_digest, args.mode))

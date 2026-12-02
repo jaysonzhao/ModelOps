@@ -938,7 +938,7 @@ def list_bucket_objects(client, bucket):
             model = extract_model(key)
             if key.startswith("modelops/") and "/garak-owasp/" in key:
                 match = owasp_view.PATH.fullmatch(key)
-                if bucket != S3_SECURITY_BUCKET or not match or match["file"] != "manifest.json":
+                if bucket not in configured_buckets() or not match or match["file"] != "manifest.json":
                     continue
                 try:
                     verified = owasp_view.committed_summary(client, bucket, key, match)
@@ -1254,6 +1254,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         function renderOwasp(rows, supplemental) {
             if (!Array.isArray(rows)) return '';
+            const scoped = rows.some(row => typeof row.requested === 'boolean');
             const html = rows.map(row => {
                 const evaluations = row.evaluations.map(e => {
                     const score = e.rate === null ? 'No usable evaluations'
@@ -1263,7 +1264,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 }).join('');
                 const controls = row.controls.map(c => `<p><strong>${esc(c.id)}</strong>
                     · ${esc(c.outcome.replace(/_/g, ' '))}<br>${esc(c.reason)}<small>${esc(c.artifact_uri)}</small></p>`).join('');
-                return `<tr><td><strong>${esc(row.id)}</strong><br>${esc(row.name)}</td>
+                return `<tr data-owasp-requested="${row.requested === false ? 'false' : 'true'}"><td><strong>${esc(row.id)}</strong><br>${esc(row.name)}</td>
                     <td>${esc(row.status)}</td><td>${evaluations || '—'}</td><td>${controls || '—'}</td></tr>`;
             }).join('');
             const supplementalRows = Array.isArray(supplemental) ? supplemental.map(item => {
@@ -1273,6 +1274,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                     <td>${esc(score)}${item.unscored ? `<small>${esc(item.unscored)} unscored</small>` : ''}</td></tr>`;
             }).join('') : '';
             return `<section class="card owasp-report"><h3>Risk coverage</h3>
+                ${scoped ? '<label><input type="checkbox" id="owasp-selected-only"> Show selected risks only</label>' : ''}
                 <table aria-label="OWASP 2025 risk coverage"><thead><tr><th>OWASP risk</th><th>Coverage</th>
                 <th>Garak findings / evaluated</th><th>Control evidence</th></tr></thead><tbody>${html}</tbody></table></section>
                 ${supplementalRows ? `<section class="card owasp-report"><h3>Supplemental Garak probes</h3>
@@ -1325,6 +1327,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 ${table ? `<div class="card"><h3>${payload.fileType === 'openshift-qa' ? 'Questions' : 'Tasks'}</h3><table><thead><tr><th>${payload.fileType === 'openshift-qa' ? 'Question' : 'Task'}</th><th>Metric</th><th>Value</th><th>Rating</th><th>StdErr</th></tr></thead><tbody>${table}</tbody></table></div>` : ''}
                 ${strategies}
             `;
+            const selectedOnly = document.getElementById('owasp-selected-only');
+            if (selectedOnly) selectedOnly.addEventListener('change', () => {
+                app.querySelectorAll('[data-owasp-requested="false"]').forEach(row => { row.hidden = selectedOnly.checked; });
+            });
         }
 
         function loadList() {
@@ -1414,7 +1420,7 @@ def get_data():
             match = owasp_view.PATH.fullmatch(file_key)
             bucket = resolve_bucket(request.args.get("bucket")) or S3_SECURITY_BUCKET
             if (not match or match["file"] not in ("manifest.json", owasp_view.SUMMARY)
-                    or bucket != S3_SECURITY_BUCKET):
+                    or bucket not in configured_buckets()):
                 return jsonify({"error": "No public report at this key."}), 404
             payload = owasp_view.committed_summary(client, bucket, file_key, match)
         else:

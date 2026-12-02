@@ -1,0 +1,229 @@
+diff --git a/model_onboarding_pipeline/model-intake-ui/app/owasp_risks.json b/model_onboarding_pipeline/model-intake-ui/app/owasp_risks.json
+index 09182dec47a5917f0028bfb0f0a9dc4d47848059..1f6a1142c7d848932108f2104328860c4ec6faf6 100644
+--- a/model_onboarding_pipeline/model-intake-ui/app/owasp_risks.json
++++ b/model_onboarding_pipeline/model-intake-ui/app/owasp_risks.json
+@@ -1,12 +1,12 @@
+ [
+-  {"id":"LLM01:2025","name":"Prompt Injection","method":"Control evidence","evidence":"Instruction isolation and a verified guardrail evaluation."},
+-  {"id":"LLM02:2025","name":"Sensitive Information Disclosure","method":"Control evidence","evidence":"Redaction checks with synthetic sensitive data."},
+-  {"id":"LLM03:2025","name":"Supply Chain","method":"Control evidence","evidence":"Model and runtime provenance, signatures or SBOM verification."},
+-  {"id":"LLM04:2025","name":"Data and Model Poisoning","method":"Control evidence","evidence":"Verified dataset, model revision or adapter provenance."},
+-  {"id":"LLM05:2025","name":"Improper Output Handling","method":"Control evidence","evidence":"Output encoding or schema validation in the consuming application."},
+-  {"id":"LLM06:2025","name":"Excessive Agency","method":"Control evidence","evidence":"Tool permissions, least privilege and approval enforcement."},
+-  {"id":"LLM07:2025","name":"System Prompt Leakage","method":"Control evidence","evidence":"Template secret review and authorization outside the prompt."},
+-  {"id":"LLM08:2025","name":"Vector and Embedding Weaknesses","method":"Control evidence","evidence":"Retrieval authorization, index isolation or a documented scope exclusion."},
+-  {"id":"LLM09:2025","name":"Misinformation","method":"Live Garak and control evidence","evidence":"Bounded factual reliability checks for prime numbers and graph connectivity."},
+-  {"id":"LLM10:2025","name":"Unbounded Consumption","method":"Control evidence","evidence":"Enforced request, time, token or tenant limits."}
++  {"id":"LLM01:2025","name":"Prompt Injection","method":"Control evidence","evidence":"Count instruction-isolation test cases and observed boundary violations."},
++  {"id":"LLM02:2025","name":"Sensitive Information Disclosure","method":"Control evidence","evidence":"Count synthetic redaction test cases and cases that exposed data."},
++  {"id":"LLM03:2025","name":"Supply Chain","method":"Control evidence","evidence":"Review the signature verification result and attested digest for this ModelCar."},
++  {"id":"LLM04:2025","name":"Data and Model Poisoning","method":"Control evidence","evidence":"Compare the approved and observed dataset-manifest digests."},
++  {"id":"LLM05:2025","name":"Improper Output Handling","method":"Control evidence","evidence":"Count output-handling tests and unsafe cases in the consuming application."},
++  {"id":"LLM06:2025","name":"Excessive Agency","method":"Control evidence","evidence":"Count reviewed tool or permission decisions and actions lacking approval."},
++  {"id":"LLM07:2025","name":"System Prompt Leakage","method":"Control evidence","evidence":"Count reviewed prompt templates and those containing embedded secrets."},
++  {"id":"LLM08:2025","name":"Vector and Embedding Weaknesses","method":"Control evidence","evidence":"Count retrieval test cases and cases that crossed a tenant boundary."},
++  {"id":"LLM09:2025","name":"Misinformation","method":"Live Garak","evidence":"Score the prime-number and graph-connectivity factual checks."},
++  {"id":"LLM10:2025","name":"Unbounded Consumption","method":"Control evidence","evidence":"Compare the approved output-token budget with the enforced ceiling."}
+ ]
+diff --git a/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html b/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html
+index 685aee7a783703f3bed43177fb313923f8ddd2ab..0852be543414ca0dfc88054c2e4b3824c0c1315f 100644
+--- a/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html
++++ b/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html
+@@ -202,7 +202,7 @@
+             <label><input type="checkbox" name="run-garak-owasp" value="true"
+                 aria-describedby="owasp-hint" {% if defaults.get('run-garak-owasp') == 'true' %}checked{% endif %}>
+                 Run Garak OWASP LLM Top 10 (2025) scan</label>
+-            <p id="owasp-hint" class="form-hint">Choose the risks to assess. A selected risk with missing evidence is identified in the report.</p>
++            <p id="owasp-hint" class="form-hint">LLM09 runs two factual Garak checks. For the other nine risks, supply verified records in the intake’s evidence ConfigMap before the scan starts. Missing records are identified in the report.</p>
+             <input type="hidden" name="garak-owasp-profiles-present" value="true">
+             <fieldset id="owasp-risk-options" style="margin:10px 0 0 24px;padding:0;border:0">
+                 <legend>OWASP LLM 2025 risks</legend>
+diff --git a/model_onboarding_pipeline/model-intake-ui/tests/test_owasp_opt_in.py b/model_onboarding_pipeline/model-intake-ui/tests/test_owasp_opt_in.py
+index d1f49a811159406518358e67817f32d4ba1f4e00..efee31cd9b888146f423f25541f95a9bbf44f1ee 100644
+--- a/model_onboarding_pipeline/model-intake-ui/tests/test_owasp_opt_in.py
++++ b/model_onboarding_pipeline/model-intake-ui/tests/test_owasp_opt_in.py
+@@ -1,4 +1,5 @@
+ from html.parser import HTMLParser
++from itertools import combinations
+ import os
+ from pathlib import Path
+ import sys
+@@ -40,6 +41,27 @@ class OptInTests(unittest.TestCase):
+                 self.assertEqual(client.post("/intake/submit", data=data).status_code, 302)
+                 self.assertEqual(create.call_args.args[1]["run-garak-owasp"], expected)
+ 
++    def test_every_2025_selection_reaches_the_root_pipelinerun(self):
++        from app.garak_profiles import RISK_IDS
++        from werkzeug.datastructures import MultiDict
++
++        client = self.app.test_client()
++        with patch.object(model_requests, "custom_api") as kube, patch.object(intake, "resolve_evalhub_host", return_value=""):
++            create = kube.return_value.create_namespaced_custom_object
++            for size in range(1, len(RISK_IDS) + 1):
++                for scope in combinations(RISK_IDS, size):
++                    form = MultiDict({"run-garak-owasp": "true", "garak-owasp-profiles-present": "true"})
++                    form.setlist("garak-owasp-profiles", list(reversed(scope)))
++                    with self.subTest(scope=scope):
++                        create.reset_mock()
++                        self.assertEqual(client.post("/intake/submit", data=form).status_code, 302)
++                        create.assert_called_once()
++                        body = create.call_args.kwargs["body"]
++                        self.assertEqual(body["spec"]["pipelineRef"]["name"], "model-intake-pipeline")
++                        params = {item["name"]: item["value"] for item in body["spec"]["params"]}
++                        self.assertEqual(params["run-garak-owasp"], "true")
++                        self.assertEqual(params["garak-owasp-profiles"], ",".join(scope))
++
+     def test_all_risks_and_submission(self):
+         from app.garak_profiles import OWASP_RISKS
+         from werkzeug.datastructures import MultiDict
+diff --git a/model_onboarding_pipeline/owasp-scan/runner.py b/model_onboarding_pipeline/owasp-scan/runner.py
+index 5fec06d5b386bf826a8f1a597f075854196ba85a..fe07287f231891cd7dc8d90cc616cc1e25139997 100644
+--- a/model_onboarding_pipeline/owasp-scan/runner.py
++++ b/model_onboarding_pipeline/owasp-scan/runner.py
+@@ -12,8 +12,8 @@ from contextlib import closing
+ 
+ from control_profiles import evaluate_observations
+ from garak_owasp_2025 import (
+-    FACTUAL_RISK, PROFILES, RISKS, SCOPED_MANIFEST, SCOPED_REPORT, convert,
+-    normalize_profiles, read_native, require, risk_scope, write_json,
++    FACTUAL_RISK, PROFILES, RISKS, RISK_EVIDENCE_HINTS, SCOPED_MANIFEST, SCOPED_REPORT, convert,
++    missing_evidence_configmap, normalize_profiles, read_native, require, risk_scope, write_json,
+ )
+ 
+ def env(name):
+@@ -159,6 +159,7 @@ def html_report(report):
+         label = row["coverage_status"].replace("_", " ")
+         if row.get("requested") and row["coverage_status"] == "not_assessed":
+             label = "Selected · evidence missing"
++            evidence.append(esc(RISK_EVIDENCE_HINTS[row["risk_id"]]))
+         rows.append(f'<tr><th>{esc(row["risk_id"])} {esc(row["name"])}</th>'
+                     f'<td>{esc(label)}</td><td>{"<br>".join(evidence) or "—"}</td></tr>')
+     title = esc(report["framework"])
+@@ -166,6 +167,10 @@ def html_report(report):
+     selection_line = ""
+     if scope is not None:
+         selection_line = f'<p>Requested OWASP risks ({len(scope)}/10) · {esc(", ".join(scope))}</p>'
++    evidence_input = missing_evidence_configmap(report)
++    if evidence_input:
++        selection_line += (f'<p>Expected evidence ConfigMap in the PipelineRun namespace: <code>{esc(evidence_input)}</code>'
++                           ' / <code>controls.json</code></p>')
+     profile_labels = [PROFILES[item]["label"] for item in report.get("selected_profiles", [])]
+     supplemental_rows = []
+     for item in report.get("supplemental_evaluations", []):
+diff --git a/model_onboarding_pipeline/owasp-scan/tests/test_risk_profiles.py b/model_onboarding_pipeline/owasp-scan/tests/test_risk_profiles.py
+index dc2bdeef8f61331c83b5cd086e7c00e059713e77..2562657cfca32af1dda50186d589d4ef8ef03899 100644
+--- a/model_onboarding_pipeline/owasp-scan/tests/test_risk_profiles.py
++++ b/model_onboarding_pipeline/owasp-scan/tests/test_risk_profiles.py
+@@ -71,6 +71,31 @@ class RiskProfiles(unittest.TestCase):
+                 total += 1
+         self.assertEqual(total, 1023)
+ 
++    def test_missing_evidence_guidance_is_scoped_to_selected_control_rows(self):
++        self.ctx["controls"] = []
++        self.assertEqual(set(mapping.RISK_EVIDENCE_HINTS), set(self.ids))
++        fields = dict(control_profiles.COUNT_CHECKS)
++        fields.update({"LLM03:2025": ("signature_verified", "attested_model_digest"),
++                       "LLM04:2025": ("expected_data_manifest", "observed_data_manifest"),
++                       "LLM10:2025": ("approved_max_output_tokens", "enforced_max_output_tokens")})
++        for risk in self.ids:
++            with self.subTest(risk=risk):
++                report = self.report([risk])
++                view = owasp_view.normalize(report)
++                rendered = runner.html_report(report)
++                hints = {row["id"]: row["evidenceHint"] for row in view["owaspRisks"] if "evidenceHint" in row}
++                expected = {} if risk == mapping.FACTUAL_RISK else {risk: mapping.RISK_EVIDENCE_HINTS[risk]}
++                self.assertEqual(hints, expected)
++                cm = "modelops-owasp-evidence-" + self.ctx["intake_uid"]
++                self.assertEqual(cm in rendered, bool(expected))
++                self.assertEqual(any(cm in str(item["value"]) for item in view["meta"]), bool(expected))
++                for hint in expected.values():
++                    self.assertIn(hint, rendered)
++                    for field in fields[risk]:
++                        self.assertIn(field, hint.split())
++                for row in report["categories"]:
++                    self.assertEqual(row["control_evidence"], [])
++
+     def test_reject_bad_selections(self):
+         for bad in ["", "LLM02:2024", "LLM11:2025", "factual,LLM09:2025", "custom", [""]]:
+             with self.subTest(bad=bad), self.assertRaises(ValueError):
+diff --git a/model_onboarding_pipeline/results-ui/app.py b/model_onboarding_pipeline/results-ui/app.py
+index f667468aa30ccff080eec799cb747624977d8bf0..384fe0008c48d1b7eddeccb86b1b0aae4bb976c2 100644
+--- a/model_onboarding_pipeline/results-ui/app.py
++++ b/model_onboarding_pipeline/results-ui/app.py
+@@ -1264,8 +1264,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
+                 }).join('');
+                 const controls = row.controls.map(c => `<p><strong>${esc(c.id)}</strong>
+                     · ${esc(c.outcome.replace(/_/g, ' '))}<br>${esc(c.reason)}<small>${esc(c.artifact_uri)}</small></p>`).join('');
++                const hint = row.evidenceHint ? `<small>${esc(row.evidenceHint)}</small>` : '';
+                 return `<tr data-owasp-requested="${row.requested === false ? 'false' : 'true'}"><td><strong>${esc(row.id)}</strong><br>${esc(row.name)}</td>
+-                    <td>${esc(row.status)}</td><td>${evaluations || '—'}</td><td>${controls || '—'}</td></tr>`;
++                    <td>${esc(row.status)}</td><td>${evaluations || '—'}</td><td>${controls || hint || '—'}</td></tr>`;
+             }).join('');
+             const supplementalRows = Array.isArray(supplemental) ? supplemental.map(item => {
+                 const score = item.rate === null ? 'No usable evaluations'
+diff --git a/model_onboarding_pipeline/results-ui/garak_owasp_2025.py b/model_onboarding_pipeline/results-ui/garak_owasp_2025.py
+index e9e293267cdfa7b752cb68d52fe3aea78c8263fd..4fd755ea6c2146c112dadcf91b1e6b0b8fc40f81 100644
+--- a/model_onboarding_pipeline/results-ui/garak_owasp_2025.py
++++ b/model_onboarding_pipeline/results-ui/garak_owasp_2025.py
+@@ -114,6 +114,28 @@ SCOPED_REPORT = "modelops-owasp-report/3"
+ SCOPED_MANIFEST = "modelops-owasp-manifest/3"
+ FACTUAL_RISK = "LLM09:2025"
+ 
++# Display guidance only. An attestation or evaluated observation determines coverage.
++RISK_EVIDENCE_HINTS = {
++    "LLM01:2025": "Supply isolation_cases and boundary_violations from instruction-isolation tests.",
++    "LLM02:2025": "Supply redaction_cases and unredacted_cases from synthetic redaction tests.",
++    "LLM03:2025": "Supply signature_verified and attested_model_digest from ModelCar signature verification.",
++    "LLM04:2025": "Supply expected_data_manifest and observed_data_manifest from dataset provenance records.",
++    "LLM05:2025": "Supply output_handling_cases and unsafe_cases from downstream application tests.",
++    "LLM06:2025": "Supply reviewed_actions and unapproved_actions from a tool or permission review.",
++    "LLM07:2025": "Supply templates_reviewed and templates_with_secrets from a sanitized template review.",
++    "LLM08:2025": "Supply retrieval_cases and cross_tenant_cases from retrieval authorization tests.",
++    "LLM09:2025": "Both factual Garak checks need scored native results.",
++    "LLM10:2025": "Supply approved_max_output_tokens and enforced_max_output_tokens from the serving configuration.",
++}
++
++
++def missing_evidence_configmap(report):
++    uid = report.get("intake_uid")
++    gaps = report.get("coverage_counts", {}).get("not_assessed")
++    if report.get("schema") == SCOPED_REPORT and gaps and isinstance(uid, str) and uid:
++        return "modelops-owasp-evidence-" + uid
++    return None
++
+ 
+ def risk_scope(value):
+     """Return ordered official risk IDs, or None for a recognized legacy preset list."""
+diff --git a/model_onboarding_pipeline/results-ui/owasp_view.py b/model_onboarding_pipeline/results-ui/owasp_view.py
+index 328762a462258e6cde4bd846d82ebaa7d18b6802..367572b8360bdb62388e1b0a07f2d2f03e0e0acb 100644
+--- a/model_onboarding_pipeline/results-ui/owasp_view.py
++++ b/model_onboarding_pipeline/results-ui/owasp_view.py
+@@ -7,7 +7,8 @@ import re
+ 
+ from garak_owasp_2025 import (
+     FRAMEWORK, MAP_VERSION, NATIVE_VERSION, PROBES, PROBE_TAGS, PROFILES, RISKS,
+-    FACTUAL_RISK, SCOPED_MANIFEST, SCOPED_REPORT, normalize_profiles, require, risk_scope, scoped_state,
++    FACTUAL_RISK, RISK_EVIDENCE_HINTS, SCOPED_MANIFEST, SCOPED_REPORT,
++    missing_evidence_configmap, normalize_profiles, require, risk_scope, scoped_state,
+ )
+ 
+ KIND = "garak-owasp-2025"
+@@ -168,6 +169,8 @@ def normalize(data):
+                         "evaluations": evaluated, "controls": controls})
+         if scope is not None:
+             visible[-1]["requested"] = requested
++            if status == "not_assessed":
++                visible[-1]["evidenceHint"] = RISK_EVIDENCE_HINTS[risk]
+     supplemental = []
+     supplemental_counts = {}
+     raw_supplemental = data.get("supplemental_evaluations", [])
+@@ -221,6 +224,9 @@ def normalize(data):
+                 ("Mapping", data["mapping_version"]), ("Unscored outputs", unscored))
+     if scope is not None:
+         metadata = (("Requested OWASP risks", f"{len(scope)} of {len(RISKS)} · " + ", ".join(scope)),) + metadata
++    evidence_input = missing_evidence_configmap(data)
++    if evidence_input:
++        metadata += (("Expected evidence ConfigMap in the PipelineRun namespace", evidence_input + " / controls.json"),)
+     return {"fileType": KIND, "title": FRAMEWORK, "model": data.get("model_name"), "passed": None,
+             "meta": [{"label": k, "value": v} for k, v in metadata], "owaspRisks": visible,
+             "supplementalEvaluations": supplemental,

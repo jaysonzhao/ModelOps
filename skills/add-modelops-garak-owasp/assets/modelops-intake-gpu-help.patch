@@ -1,0 +1,13 @@
+diff --git a/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html b/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html
+index 2b064c511c094338da8231b7132949be888e96c4..0e5c52b9ca55ed39aa46140e7d8bfdcd902a3a76 100644
+--- a/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html
++++ b/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html
+@@ -138,7 +138,7 @@
+             </div>
+             <div class="form-group">
+                 <label>Isolation Requirement</label>
+-                <p class="form-hint">Shared capacity is preselected for this demo cluster, and the advisor still prefers dedicated GPUs when available. Time-slicing shares compute, not VRAM; managed co-resident models may be redeployed with lower memory limits, and unmanaged workloads can block placement. Choose dedicated or isolated if sharing is unacceptable.</p>
++                <p class="form-hint">The advisor prefers dedicated GPUs when available. With time-slicing, each co-resident model still needs enough GPU memory. Managed models may be redeployed with lower memory limits. Unmanaged workloads can block placement. Choose dedicated or isolated if sharing is unacceptable.</p>
+                 <select name="gpu-isolation-policy">
+                     <option value="shared" {% if defaults['gpu-isolation-policy'] == 'shared' %}selected{% endif %}>Shared capacity is acceptable</option>
+                     <option value="dedicated" {% if defaults['gpu-isolation-policy'] == 'dedicated' %}selected{% endif %}>Dedicated GPU resources</option>

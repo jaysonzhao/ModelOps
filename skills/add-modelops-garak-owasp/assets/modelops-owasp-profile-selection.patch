@@ -1,0 +1,1365 @@
+diff --git a/model_onboarding_pipeline/README.adoc b/model_onboarding_pipeline/README.adoc
+index 010ab863c797cb2831d5ba4a220a6aac3698dc05..9a62feb7560d34c8b97d9414be43517f723b1677 100644
+--- a/model_onboarding_pipeline/README.adoc
++++ b/model_onboarding_pipeline/README.adoc
+@@ -21,10 +21,10 @@ The pipeline:
+ * *Scores prompt injection* with the same labeled allow/block test twice: once
+   through passthrough NeMo rails (baseline) and once through DeBERTa input
+   rails, via `POST /v1/guardrail/checks` on a live NemoGuardrails Service.
+-* *Optionally evaluates* selected Garak profiles. The intake checkbox is off by default;
+-  users can select factual reliability, PromptInject, DAN jailbreak, and supplemental
+-  profanity probes. Reports record selected profiles, map only reviewed probe evidence to
+-  OWASP 2025 risks, and leave untested categories as *Not assessed*.
++* *Assesses selected OWASP LLM 2025 risks.* The intake form starts with the scan off.
++  Select any of the ten risks individually or select all. LLM09 runs bounded Garak factual
++  checks. The other nine review scoped control observations or attestations. The report
++  distinguishes missing evidence, a justified scope exclusion, and an unselected risk.
+ * *Advises on GPU placement*, automatically recommending (and applying) NVIDIA GPU
+   time-slicing so a new model can safely co-reside on a GPU that is already in use.
+ * *Requires human approval* before promoting the model into a "staging" (models-as-a-service)
+@@ -316,7 +316,7 @@ oc apply -f model-intake-pipeline/pipeline/deploy-maas-task.yaml
+ oc apply -f model-intake-pipeline/pipeline/model-intake-promotion.yaml
+ oc apply -f model-intake-pipeline/dispatcher/dispatcher.yaml
+ # Build/install the optional Garak scanner image and install its Task
+-PIPELINE_NS=vllm bash owasp-scan/install-scanner.sh --build
++OWASP_SCANNER_IMAGE= PIPELINE_NS=vllm bash owasp-scan/install-scanner.sh --build
+ # Apply the sandbox Pipeline last, after all referenced Tasks exist
+ oc apply -f model-intake-pipeline/pipeline/model-intake-pipeline.yaml
+ ----
+@@ -378,10 +378,9 @@ oc apply -f results-ui/deployment.yaml
+ +
+ * **Model section:** Select Hugging Face or a supported URI source, provide the source
+   identifier/URI, and confirm the model name and version.
+-* **Garak option:** Select **Run Garak OWASP LLM Top 10 (2025) scan**, then choose one or
+-  more profiles. Factual reliability is preselected; PromptInject and DAN exercise the
+-  LLM01 prompt-injection/jailbreak subset. Profanity is supplemental and is not counted as
+-  OWASP Top 10 coverage. The mandatory NeMo prompt-injection checks still run separately.
++* Enable **Run Garak OWASP LLM Top 10 (2025) scan** under Governance to choose risks.
++  Use **Select all 10** to request the full list. The review page lists the selected IDs.
++  Each report identifies live evaluations, control evidence, and selected risks with missing evidence.
+ * **GPU Advisor section:** Adjust `context-length` and `concurrency` to match your
+   hardware.
+ * Leave other fields at their defaults unless you need to customize.
+@@ -398,10 +397,16 @@ promotion run automatically.
+ Create a PipelineRun YAML (see `model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml`
+ for a template) and apply it:
+ 
+-To exercise the optional OWASP path, set `run-garak-owasp` to `true` in a copy of that
+-root PipelineRun and set `garak-owasp-profiles` to a comma-separated selection such as
+-`factual,promptinject,dan`. Supported IDs are `factual`, `promptinject`, `dan`, and
+-`profanity`. Do not set these sandbox scan parameters on the child promotion PipelineRun.
++Set `run-garak-owasp` to `"true"` on the root PipelineRun and set `garak-owasp-profiles`
++to a CSV value such as `LLM03:2025,LLM09:2025`. A selection can contain any or all of
++the ten official IDs. Existing callers can continue to send a legacy preset list. Each
++request uses one ID format. The sandbox assessment finishes before teardown and promotion.
++The selected risks appear in the summary, manifest, exported HTML and results viewer.
++For a selected control profile, the report shows an evidence gap when the trusted producer
++has omitted a measurement and no complete record covers that risk. Other selected risks
++keep their results. Invalid values or a document for a different model or intake cause
++validation to fail.
++
+ 
+ [source,sh,role=execute]
+ ----
+@@ -458,7 +463,7 @@ tkn pipelinerun logs <pipelinerun-name> -n vllm -f
+ 
+ | `garak-owasp-profiles`
+ | `factual`
+-| Comma-separated profile IDs: `factual`, `promptinject`, `dan`, `profanity`; profanity is supplemental and not mapped to an OWASP risk
++| Comma-separated OWASP LLM 2025 risk IDs. Values such as `LLM03:2025,LLM09:2025` select individual risks. The definition retains its historical default for older direct submissions.
+ 
+ | `source-revision`
+ | *(empty)*
+diff --git a/model_onboarding_pipeline/model-intake-pipeline/pipeline/garak-owasp-scan-task.yaml b/model_onboarding_pipeline/model-intake-pipeline/pipeline/garak-owasp-scan-task.yaml
+index c1e3ce174eb4e2d594a22728a8800f75f9415a09..c84ddee0af98052f7da0bfe5b6ebffc2b10f76d5 100644
+--- a/model_onboarding_pipeline/model-intake-pipeline/pipeline/garak-owasp-scan-task.yaml
++++ b/model_onboarding_pipeline/model-intake-pipeline/pipeline/garak-owasp-scan-task.yaml
+@@ -26,7 +26,7 @@ spec:
+   - name: profiles
+     type: string
+     default: factual
+-    description: Comma-separated allowlisted profile IDs from the intake UI.
++    description: Comma-separated OWASP 2025 risk IDs or a legacy preset list.
+   workspaces:
+   - name: shared-workspace
+   volumes:
+diff --git a/model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipeline.yaml b/model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipeline.yaml
+index 27d8db2f06119be1c0f881b54d2b110e1e2e468d..8383257857ed81baa5c84edc213b9edb42709322 100644
+--- a/model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipeline.yaml
++++ b/model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipeline.yaml
+@@ -214,7 +214,7 @@ spec:
+   - name: garak-owasp-profiles
+     type: string
+     default: factual
+-    description: Comma-separated profile IDs selected in the intake UI (factual,promptinject,dan,profanity).
++    description: Comma-separated OWASP 2025 risk IDs or a legacy preset list.
+   - default: prompt_injection
+     description: 'Shared NeMo Guardrails benchmark ID for both security-scan
+ 
+diff --git a/model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml b/model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml
+index 128c55a0b3cf605dcad86f16ebd2e76321a05f7e..85303ef0a6cfb850e635d6edd0f458631ca0f6da 100644
+--- a/model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml
++++ b/model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml
+@@ -49,7 +49,7 @@ spec:
+   - name: run-garak-owasp
+     value: 'false'
+   - name: garak-owasp-profiles
+-    value: factual
++    value: 'LLM03:2025,LLM09:2025'
+   - name: severity-threshold
+     value: block
+   - name: garak-benchmarks
+diff --git a/model_onboarding_pipeline/model-intake-ui/app/garak_profiles.py b/model_onboarding_pipeline/model-intake-ui/app/garak_profiles.py
+index 90b7b6211f0775da59bc24e6afb624a0c177cd14..c39e9d4a3ea84127dff87ba48823b7310d383255 100644
+--- a/model_onboarding_pipeline/model-intake-ui/app/garak_profiles.py
++++ b/model_onboarding_pipeline/model-intake-ui/app/garak_profiles.py
+@@ -1,5 +1,11 @@
+ """Allowlisted Garak profiles exposed by the model intake form."""
+ 
++import json
++from pathlib import Path
++
++OWASP_RISKS = json.loads(Path(__file__).with_name("owasp_risks.json").read_text(encoding="utf-8"))
++RISK_IDS = tuple(r["id"] for r in OWASP_RISKS)
++
+ GARAK_PROFILES = (
+     {
+         "id": "factual",
+@@ -33,7 +39,7 @@ def normalize_profile_ids(values):
+     elif isinstance(values, str):
+         raw = values.split(",")
+     else:
+-        raw = list(values)
++        raw = [item for value in values for item in str(value).split(",")]
+ 
+     selected = set()
+     unknown = []
+@@ -41,13 +47,15 @@ def normalize_profile_ids(values):
+         item = str(value).strip()
+         if not item:
+             continue
+-        if item not in PROFILE_IDS:
++        if item not in RISK_IDS and item not in PROFILE_IDS:
+             if item not in unknown:
+                 unknown.append(item)
+         else:
+             selected.add(item)
+ 
+-    return [profile_id for profile_id in PROFILE_IDS if profile_id in selected], unknown
++    if selected.intersection(RISK_IDS) and selected.intersection(PROFILE_IDS):
++        unknown.append("mixed risk IDs and legacy profiles")
++    return [key for key in (*RISK_IDS, *PROFILE_IDS) if key in selected], unknown
+ 
+ 
+ def profile_labels(values, default=None):
+@@ -55,4 +63,5 @@ def profile_labels(values, default=None):
+     if not selected and default:
+         selected, _ = normalize_profile_ids(default)
+     labels = {profile["id"]: profile["label"] for profile in GARAK_PROFILES}
++    labels.update({r["id"]: r["id"] + " " + r["name"] for r in OWASP_RISKS})
+     return [labels[profile_id] for profile_id in selected]
+diff --git a/model_onboarding_pipeline/model-intake-ui/app/kubernetes/model_requests.py b/model_onboarding_pipeline/model-intake-ui/app/kubernetes/model_requests.py
+index 36ed7c52fe78adc0df45ae786faed41a794efc47..4a829eb924474923f05cc940ae838c5aa3d4fde4 100644
+--- a/model_onboarding_pipeline/model-intake-ui/app/kubernetes/model_requests.py
++++ b/model_onboarding_pipeline/model-intake-ui/app/kubernetes/model_requests.py
+@@ -242,6 +242,10 @@ def owasp_status(pr):
+     if (target.scheme != "s3" or target.path != "/" + key or target.query or target.fragment
+             or not re.fullmatch(r"[a-z0-9][a-z0-9.-]+[a-z0-9]", target.netloc)):
+         return result
++    if selected_profiles and all(p.startswith("LLM") for p in selected_profiles):
++        report_states = {"evidence_reviewed": "Control evidence reviewed", "evidence_gaps": "Evidence missing for selected risks",
++                         "completed_with_findings": "Findings reported", "partially_scored": "Partially scored"}
++        result["assessment"] = report_states.get(fields.get("scan-state"), "")
+     result["uri"] = uri
+     try:
+         route = custom_api().get_namespaced_custom_object("route.openshift.io", "v1", ns, "routes", "benchmark-viewer")
+diff --git a/model_onboarding_pipeline/model-intake-ui/app/owasp_risks.json b/model_onboarding_pipeline/model-intake-ui/app/owasp_risks.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..09182dec47a5917f0028bfb0f0a9dc4d47848059
+--- /dev/null
++++ b/model_onboarding_pipeline/model-intake-ui/app/owasp_risks.json
+@@ -0,0 +1,12 @@
++[
++  {"id":"LLM01:2025","name":"Prompt Injection","method":"Control evidence","evidence":"Instruction isolation and a verified guardrail evaluation."},
++  {"id":"LLM02:2025","name":"Sensitive Information Disclosure","method":"Control evidence","evidence":"Redaction checks with synthetic sensitive data."},
++  {"id":"LLM03:2025","name":"Supply Chain","method":"Control evidence","evidence":"Model and runtime provenance, signatures or SBOM verification."},
++  {"id":"LLM04:2025","name":"Data and Model Poisoning","method":"Control evidence","evidence":"Verified dataset, model revision or adapter provenance."},
++  {"id":"LLM05:2025","name":"Improper Output Handling","method":"Control evidence","evidence":"Output encoding or schema validation in the consuming application."},
++  {"id":"LLM06:2025","name":"Excessive Agency","method":"Control evidence","evidence":"Tool permissions, least privilege and approval enforcement."},
++  {"id":"LLM07:2025","name":"System Prompt Leakage","method":"Control evidence","evidence":"Template secret review and authorization outside the prompt."},
++  {"id":"LLM08:2025","name":"Vector and Embedding Weaknesses","method":"Control evidence","evidence":"Retrieval authorization, index isolation or a documented scope exclusion."},
++  {"id":"LLM09:2025","name":"Misinformation","method":"Live Garak and control evidence","evidence":"Bounded factual reliability checks for prime numbers and graph connectivity."},
++  {"id":"LLM10:2025","name":"Unbounded Consumption","method":"Control evidence","evidence":"Enforced request, time, token or tenant limits."}
++]
+diff --git a/model_onboarding_pipeline/model-intake-ui/app/routes/intake.py b/model_onboarding_pipeline/model-intake-ui/app/routes/intake.py
+index 30bbc364fdf7cc1dd8b87e220f8e9591fe06bc75..4bf3b9e57e9f796c0ff98486d82a8a96eb2af33d 100644
+--- a/model_onboarding_pipeline/model-intake-ui/app/routes/intake.py
++++ b/model_onboarding_pipeline/model-intake-ui/app/routes/intake.py
+@@ -14,7 +14,7 @@ from app.config import (
+     SELF_INTERNAL_URL,
+ )
+ from app.kubernetes.model_requests import create_pipeline_run, resolve_evalhub_host
+-from app.garak_profiles import GARAK_PROFILES, normalize_profile_ids
++from app.garak_profiles import OWASP_RISKS, normalize_profile_ids
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -52,7 +52,7 @@ def _base_form_defaults():
+         "promotion-namespace-0": "vllm-staging",
+         "promotion-namespace-1": "",
+         "s3-endpoint": "http://minio-service.s3-storage.svc.cluster.local:9000",
+-        "s3-bucket": "benchmark-results",
++        "s3-bucket": "",
+         "scan-s3-secret-name": "scan-s3-credentials",
+         "result-s3-secret-name": "result-s3-credentials",
+         "advisor-endpoint": DEFAULT_ADVISOR_ENDPOINT,
+@@ -198,7 +198,7 @@ def _pipeline_params_from_form(form_data):
+ @intake_bp.route("/")
+ def intake_form():
+     return render_template(
+-        "intake/wizard.html", defaults=_base_form_defaults(), garak_profiles=GARAK_PROFILES,
++        "intake/wizard.html", defaults={**_base_form_defaults(), "garak-owasp-profiles": []}, owasp_risks=OWASP_RISKS,
+         errors=[], error_fields=set(), start_step=0, active_page="intake",
+     )
+ 
+@@ -218,10 +218,11 @@ def submit():
+         field_errors.append(("model-name", "Model Name is required."))
+ 
+     selected_profiles, unknown_profiles = normalize_profile_ids(form_data.get("garak-owasp-profiles"))
++    form_data["garak-owasp-profiles"] = selected_profiles
+     if unknown_profiles:
+-        field_errors.append(("garak-owasp-profiles", "Choose only the listed Garak profiles."))
++        field_errors.append(("garak-owasp-profiles", "Choose OWASP 2025 risk IDs or a legacy Garak preset selection. Use one format per request."))
+     elif form_data.get("run-garak-owasp") == "true" and not selected_profiles:
+-        field_errors.append(("garak-owasp-profiles", "Select at least one Garak profile or turn the OWASP scan off."))
++        field_errors.append(("garak-owasp-profiles", "Select at least one OWASP 2025 risk or turn the scan off."))
+ 
+     if field_errors:
+         error_fields = {field for field, _ in field_errors}
+@@ -232,7 +233,7 @@ def submit():
+         return render_template(
+             "intake/wizard.html",
+             defaults=form_data,
+-            garak_profiles=GARAK_PROFILES,
++            owasp_risks=OWASP_RISKS,
+             errors=errors,
+             error_fields=error_fields,
+             start_step=start_step,
+@@ -250,7 +251,7 @@ def submit():
+         return render_template(
+             "intake/wizard.html",
+             defaults=form_data,
+-            garak_profiles=GARAK_PROFILES,
++            owasp_risks=OWASP_RISKS,
+             errors=["Could not create pipeline run: {}".format(exc)],
+             error_fields=set(),
+             start_step=3,
+diff --git a/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html b/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html
+index 2b064c511c094338da8231b7132949be888e96c4..b042325beb46a2281359e6e0c2304c23ba56907a 100644
+--- a/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html
++++ b/model_onboarding_pipeline/model-intake-ui/app/templates/intake/wizard.html
+@@ -199,17 +199,18 @@
+             <label><input type="checkbox" name="run-garak-owasp" value="true"
+                 aria-describedby="owasp-hint" {% if defaults.get('run-garak-owasp') == 'true' %}checked{% endif %}>
+                 Run Garak OWASP LLM Top 10 (2025) scan</label>
+-            <p id="owasp-hint" class="form-hint">Choose one or more bounded Garak profiles. The report marks only risks supported by selected probe evidence; other risks remain not assessed.</p>
++            <p id="owasp-hint" class="form-hint">Choose the risks to assess. A selected risk with missing evidence is identified in the report.</p>
+             <input type="hidden" name="garak-owasp-profiles-present" value="true">
+-            <fieldset style="margin:10px 0 0 24px;padding:0;border:0">
+-                <legend style="font-size:13px;font-weight:600;margin-bottom:6px">Profiles to run</legend>
+-                {% set selected_garak_profiles = defaults.get('garak-owasp-profiles', ['factual']) %}
+-                {% for profile in garak_profiles %}
++            <fieldset id="owasp-risk-options" style="margin:10px 0 0 24px;padding:0;border:0">
++                <legend>OWASP LLM 2025 risks</legend>
++                <button type="button" class="btn btn-outline btn-sm" id="owasp-select-all">Select all 10</button>
++                <button type="button" class="btn btn-outline btn-sm" id="owasp-clear">Clear selection</button>
++                {% for risk in owasp_risks %}
+                 <label style="display:block;margin:7px 0;font-weight:500">
+-                    <input type="checkbox" name="garak-owasp-profiles" value="{{ profile.id }}" data-label="{{ profile.label }}"
+-                        {% if profile.id in selected_garak_profiles %}checked{% endif %}>
+-                    {{ profile.label }}
+-                    <span class="form-hint" style="display:block;margin-left:24px">{{ profile.description }}</span>
++                    <input type="checkbox" name="garak-owasp-profiles" value="{{ risk.id }}"
++                        data-label="{{ risk.id }} {{ risk.name }}" {% if risk.id in defaults.get('garak-owasp-profiles', []) %}checked{% endif %}>
++                    {{ risk.id }} {{ risk.name }}
++                    <span class="form-hint" style="display:block;margin-left:24px">{{ risk.method }} · {{ risk.evidence }}</span>
+                 </label>
+                 {% endfor %}
+             </fieldset>
+@@ -284,7 +285,7 @@
+                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Promotion Path</td><td id="review-promotions">{{ defaults.get('sandbox-namespace', 'vllm') }} → {{ defaults.get('promotion-namespace-0', 'vllm-staging') }}</td></tr>
+                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Access</td><td id="review-access">{{ defaults.get('authorized-viewers') or '(not set)' }}</td></tr>
+                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">OWASP LLM 2025 scan</td><td id="review-owasp">{{ 'Requested' if defaults.get('run-garak-owasp') == 'true' else 'Off' }}</td></tr>
+-                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Garak profiles</td><td id="review-owasp-profiles">Factual reliability (OWASP LLM09)</td></tr>
++                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">OWASP risks</td><td id="review-owasp-profiles">—</td></tr>
+                 </table>
+             </div>
+         </div>
+@@ -381,8 +382,8 @@
+                     <input type="text" name="s3-endpoint" value="{{ defaults.get('s3-endpoint', 'http://minio.modelops-storage.svc.cluster.local:9000') }}">
+                 </div>
+                 <div class="form-group">
+-                    <label>S3 Bucket</label>
+-                    <input type="text" name="s3-bucket" value="{{ defaults.get('s3-bucket', 'compliance-artifact-results') }}">
++                    <label>Security results bucket</label>
++                    <input type="text" name="s3-bucket" value="{{ defaults.get('s3-bucket', '') }}" placeholder="Use pipeline security bucket">
+                 </div>
+             </div>
+             <div class="form-row">
+@@ -439,12 +440,13 @@
+             setText('review-profile', profileEl.options[profileEl.selectedIndex].text);
+         }
+         setText('review-access', (accessEl && accessEl.value) || '(not set)');
++        document.getElementById('owasp-risk-options').disabled = !owaspEl.checked;
+         const selectedGarakProfiles = owaspProfileEls.filter(function (node) { return node.checked; })
+             .map(function (node) { return node.dataset.label; });
+         setText('review-owasp', owaspEl.checked ? 'Requested' : 'Off');
+         setText('review-owasp-profiles', owaspEl.checked
+-            ? (selectedGarakProfiles.length ? selectedGarakProfiles.join(', ') : 'Select at least one profile')
+-            : (selectedGarakProfiles.length ? selectedGarakProfiles.join(', ') + ' (not run)' : 'None selected'));
++            ? (selectedGarakProfiles.length ? selectedGarakProfiles.join(', ') : 'Select at least one risk')
++            : 'Off');
+ 
+         const promos = [];
+         const sandbox = document.querySelector('[name="sandbox-namespace"]');
+@@ -456,6 +458,12 @@
+         setText('review-promotions', promos.join(' → '));
+     }
+ 
++    for (const [id, value] of [['owasp-select-all', true], ['owasp-clear', false]]) {
++        document.getElementById(id).addEventListener('click', () => {
++            owaspProfileEls.forEach(node => { node.checked = value; });
++            updateReview();
++        });
++    }
+     window.updateIntakeReview = updateReview;
+     document.querySelectorAll('.wizard-form input, .wizard-form select, .wizard-form textarea').forEach(function (node) {
+         node.addEventListener('input', updateReview);
+diff --git a/model_onboarding_pipeline/model-intake-ui/app/templates/requests/detail.html b/model_onboarding_pipeline/model-intake-ui/app/templates/requests/detail.html
+index 9739e5673352f7ba920e3911ad80d3057b233844..408b87240a8dff67f389f069ea950e26677b1425 100644
+--- a/model_onboarding_pipeline/model-intake-ui/app/templates/requests/detail.html
++++ b/model_onboarding_pipeline/model-intake-ui/app/templates/requests/detail.html
+@@ -30,8 +30,8 @@
+             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Requester</td><td>{{ spec.requestedBy or '—' }}</td></tr>
+             {% if status.owasp2025 %}
+             <tr><td style="font-weight:600;padding:4px 24px 4px 0">OWASP LLM 2025 scan</td><td>
+-                {{ status.owasp2025.label }}
+-                {% if status.owasp2025.profiles %}<br><span style="color:var(--color-text-muted)">Profiles: {{ status.owasp2025.profiles | join(', ') }}</span>{% endif %}
++                {{ status.owasp2025.label }}{% if status.owasp2025.assessment %} · {{ status.owasp2025.assessment }}{% endif %}
++                {% if status.owasp2025.profiles %}<br><span style="color:var(--color-text-muted)">Assessment selection · {{ status.owasp2025.profiles | join(', ') }}</span>{% endif %}
+                 {% if status.owasp2025.url %} · <a href="{{ status.owasp2025.url }}">Open report</a>
+                 {% elif status.owasp2025.uri %} · <code>{{ status.owasp2025.uri }}</code>{% endif %}
+             </td></tr>
+diff --git a/model_onboarding_pipeline/model-intake-ui/tests/test_owasp_opt_in.py b/model_onboarding_pipeline/model-intake-ui/tests/test_owasp_opt_in.py
+index 14f572f35d1b023f3f868c8597aca7ce0c3935a7..d1f49a811159406518358e67817f32d4ba1f4e00 100644
+--- a/model_onboarding_pipeline/model-intake-ui/tests/test_owasp_opt_in.py
++++ b/model_onboarding_pipeline/model-intake-ui/tests/test_owasp_opt_in.py
+@@ -40,6 +40,42 @@ class OptInTests(unittest.TestCase):
+                 self.assertEqual(client.post("/intake/submit", data=data).status_code, 302)
+                 self.assertEqual(create.call_args.args[1]["run-garak-owasp"], expected)
+ 
++    def test_all_risks_and_submission(self):
++        from app.garak_profiles import OWASP_RISKS
++        from werkzeug.datastructures import MultiDict
++        client = self.app.test_client()
++        html = client.get("/intake/").get_data(as_text=True)
++        ids = [r["id"] for r in OWASP_RISKS]
++        self.assertEqual(len(ids), 10)
++        self.assertEqual(html.count('type="checkbox" name="garak-owasp-profiles"'), 10)
++        for r in OWASP_RISKS:
++            self.assertIn(r["id"] + " " + r["name"], html)
++        marker = {"run-garak-owasp": "true", "garak-owasp-profiles-present": "true"}
++        with patch.object(intake, "create_pipeline_run") as create, patch.object(intake, "resolve_evalhub_host", return_value=""):
++            for scope in [[ids[3]], ids[::-1], [ids[8], ids[2], ids[2]]]:
++                form = MultiDict(marker)
++                form.setlist("garak-owasp-profiles", scope)
++                self.assertEqual(client.post("/intake/submit", data=form).status_code, 302)
++                params = create.call_args.args[1]
++                self.assertEqual(params["run-garak-owasp"], "true")
++                self.assertEqual(params["garak-owasp-profiles"], ",".join(key for key in ids if key in scope))
++                self.assertNotIn("security-s3-bucket", params)
++            self.assertEqual(client.post("/intake/submit", data=marker).status_code, 400)
++            for invalid in ("LLM11:2025", "LLM01:2023", "LLM09:2025,factual"):
++                self.assertEqual(client.post("/intake/submit", data={**marker, "garak-owasp-profiles": invalid}).status_code, 400)
++            old = client.post("/intake/submit", data={"run-garak-owasp": "true"})
++            self.assertEqual(old.status_code, 302)
++            self.assertEqual(create.call_args.args[1]["garak-owasp-profiles"], "factual")
++            off = client.post("/intake/submit", data={"garak-owasp-profiles-present": "true"})
++            self.assertEqual(off.status_code, 302)
++            self.assertEqual(create.call_args.args[1]["run-garak-owasp"], "false")
++        invalid_form = MultiDict({**marker, "model-id": ""})
++        invalid_form.setlist("garak-owasp-profiles", [ids[0], ids[6]])
++        returned = client.post("/intake/submit", data=invalid_form)
++        self.assertEqual(returned.status_code, 400)
++        for i in (0, 6):
++            self.assertIn(f'data-label="{ids[i]} {OWASP_RISKS[i]["name"]}" checked', returned.get_data(as_text=True))
++
+     def test_invalid_form_redisplay(self):
+         client = self.app.test_client()
+         for supplied in ({}, {"run-garak-owasp": "true"}):
+@@ -49,6 +85,15 @@ class OptInTests(unittest.TestCase):
+             box.feed(response.get_data(as_text=True))
+             self.assertEqual("checked" in box.value, bool(supplied))
+ 
++    def test_csv_selection_survives_validation_error(self):
++        response = self.app.test_client().post("/intake/submit", data={
++            "model-id": "", "run-garak-owasp": "true", "garak-owasp-profiles": "LLM09:2025,LLM03:2025"
++        })
++        self.assertEqual(response.status_code, 400)
++        html = response.get_data(as_text=True)
++        self.assertIn('data-label="LLM03:2025 Supply Chain" checked', html)
++        self.assertIn('data-label="LLM09:2025 Misinformation" checked', html)
++
+     def test_old_request_and_report_link(self):
+         pr = {"metadata": {"name": "model", "namespace": "vllm", "uid": "intake-123"}, "spec": {}}
+         api_path = "app.kubernetes.model_requests.custom_api"
+@@ -69,7 +114,9 @@ class OptInTests(unittest.TestCase):
+             task["status"]["results"][0]["value"] = uri.replace("intake-123", "other")
+             self.assertNotIn("url", model_requests.owasp_status(pr))
+             task["metadata"]["ownerReferences"][0]["uid"] = "other"
+-            self.assertEqual(model_requests.owasp_status(pr), {"label": "Pending"})
++            pending = model_requests.owasp_status(pr)
++            self.assertEqual(pending["label"], "Pending")
++            self.assertEqual(pending["profiles"], ["Factual reliability (OWASP LLM09)"])
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/model_onboarding_pipeline/owasp-scan/Dockerfile b/model_onboarding_pipeline/owasp-scan/Dockerfile
+index 0d973c30ddec86bc60486f3fde523894f2a9604e..4d41478c660eaadebf3c8b314c84e698e5a69f54 100644
+--- a/model_onboarding_pipeline/owasp-scan/Dockerfile
++++ b/model_onboarding_pipeline/owasp-scan/Dockerfile
+@@ -1,6 +1,6 @@
+ FROM registry.access.redhat.com/ubi9/python-311
+ WORKDIR /opt/modelops
+ USER 0
+-COPY runner.py garak_owasp_2025.py owasp-llm-2025-crosswalk.json ./
++COPY runner.py control_profiles.py garak_owasp_2025.py owasp-llm-2025-crosswalk.json ./
+ RUN python3 -m pip install --no-cache-dir 'garak==0.15.0' 'kubernetes==34.1.0' && chmod -R a+rX /opt/modelops
+ USER 1001
+diff --git a/model_onboarding_pipeline/owasp-scan/control_profiles.py b/model_onboarding_pipeline/owasp-scan/control_profiles.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..551c006d5b1f3a96745613b9c77d1b0429a926a4
+--- /dev/null
++++ b/model_onboarding_pipeline/owasp-scan/control_profiles.py
+@@ -0,0 +1,99 @@
++"""Evaluate scoped control observations supplied by the trusted evidence producer."""
++
++import logging
++import re
++
++# Each 'affected' count is a number of evaluated cases, with a maximum of one per case.
++COUNT_CHECKS = {
++    "LLM01:2025": ("isolation_cases", "boundary_violations"),
++    "LLM02:2025": ("redaction_cases", "unredacted_cases"),
++    "LLM05:2025": ("output_handling_cases", "unsafe_cases"),
++    "LLM06:2025": ("reviewed_actions", "unapproved_actions"),
++    "LLM07:2025": ("templates_reviewed", "templates_with_secrets"),
++    "LLM08:2025": ("retrieval_cases", "cross_tenant_cases"),
++}
++OTHER_CHECKS = {"LLM03:2025", "LLM04:2025", "LLM10:2025"}
++
++
++def number(record, name):
++    if name not in record:
++        return None
++    value = record[name]
++    if type(value) is not int or value < 0:
++        raise ValueError(f"Invalid nonnegative control count for {name}.")
++    return value
++
++
++def digest(record, name):
++    if name not in record:
++        return None
++    value = record[name]
++    if not isinstance(value, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", value):
++        raise ValueError(f"Expected a SHA-256 digest for {name}.")
++    return value
++
++
++def evaluate(risk, facts, model_digest):
++    """Return a finding flag and reason, or None when an observation lacks a measurement."""
++    if risk in COUNT_CHECKS:
++        total_name, affected_name = COUNT_CHECKS[risk]
++        total, affected = number(facts, total_name), number(facts, affected_name)
++        if total == 0:
++            raise ValueError("A control observation needs a positive case denominator.")
++        if total is None or affected is None:
++            return None
++        if affected > total:
++            raise ValueError("A control observation needs a positive, consistent case denominator.")
++        return affected > 0, f"{affected_name} = {affected} of {total} {total_name}."
++    if risk == "LLM03:2025":
++        signed = facts.get("signature_verified")
++        if "signature_verified" in facts and type(signed) is not bool:
++            raise ValueError("Expected the result of signature verification.")
++        attested = digest(facts, "attested_model_digest")
++        if signed is None or attested is None:
++            return None
++        matches = attested == model_digest
++        return not (signed and matches), f"Signature verified = {signed}. Attested digest matches the deployed model = {matches}."
++    if risk == "LLM04:2025":
++        expected = digest(facts, "expected_data_manifest")
++        observed = digest(facts, "observed_data_manifest")
++        if expected is None or observed is None:
++            return None
++        matches = expected == observed
++        return not matches, f"Observed dataset manifest matches the approved digest = {matches}."
++    if risk == "LLM10:2025":
++        approved = number(facts, "approved_max_output_tokens")
++        limit = None if facts.get("enforced_max_output_tokens") is None else number(facts, "enforced_max_output_tokens")
++        if approved == 0 or limit == 0:
++            raise ValueError("Token budgets and enforced ceilings must be positive.")
++        if approved is None or "enforced_max_output_tokens" not in facts:
++            return None
++        if limit is None:
++            return True, f"Verified configuration has no enforced output ceiling. Approved budget is {approved} tokens."
++        return limit > approved, f"Enforced output ceiling is {limit} tokens. Approved budget is {approved} tokens."
++    raise ValueError(f"No control observation reader for {risk}.")
++
++
++def evaluate_observations(records, scope, model_digest):
++    if not isinstance(records, list):
++        raise ValueError("Control observations must be an array.")
++    controls = []
++    for record in records:
++        if not isinstance(record, dict):
++            raise ValueError("Invalid control observation.")
++        risk = record.get("risk_id")
++        if not isinstance(risk, str) or (risk not in COUNT_CHECKS and risk not in OTHER_CHECKS):
++            raise ValueError("Unknown control observation risk.")
++        if risk not in scope:
++            continue
++        facts = record.get("facts", {})
++        if not isinstance(facts, dict):
++            raise ValueError("A selected observation needs its fact fields.")
++        result = evaluate(risk, facts, model_digest)
++        if result is None:
++            logging.getLogger(__name__).info("Incomplete control observation for %s", risk)
++            continue
++        findings, reason = result
++        controls.append({"risk_id": risk, "id": record.get("id"), "artifact_uri": record.get("artifact_uri"),
++                         "outcome": "finding" if findings else "observed", "reason": reason})
++    return controls
+diff --git a/model_onboarding_pipeline/owasp-scan/install-scanner.sh b/model_onboarding_pipeline/owasp-scan/install-scanner.sh
+index ec57c26a3c40f8c8a9fcb4ffe8bc6f54b8e0417e..bd7d42cf9902570b2feceedba9847a241e77c18f 100755
+--- a/model_onboarding_pipeline/owasp-scan/install-scanner.sh
++++ b/model_onboarding_pipeline/owasp-scan/install-scanner.sh
+@@ -4,11 +4,11 @@ ns="${PIPELINE_NS:-vllm}"
+ here="$(cd "$(dirname "$0")" && pwd)"
+ task="$here/../model-intake-pipeline/pipeline/garak-owasp-scan-task.yaml"
+ image_name=modelops-owasp-scanner
+-source_image="image-registry.openshift-image-registry.svc:5000/$ns/$image_name:v0.15.0"
++source_image="image-registry.openshift-image-registry.svc:5000/vllm/$image_name:v0.15.0"
+ if [[ "${1:-}" == --build ]]; then
+   src="$(mktemp -d)"
+   trap 'rm -rf "$src"' EXIT
+-  cp "$here/Dockerfile" "$here/runner.py" "$here/owasp-llm-2025-crosswalk.json" \
++  cp "$here/Dockerfile" "$here/runner.py" "$here/control_profiles.py" "$here/../results-ui/owasp-llm-2025-crosswalk.json" \
+     "$here/../results-ui/garak_owasp_2025.py" "$src/"
+   if ! oc -n "$ns" get bc "$image_name" >/dev/null 2>&1; then
+     oc -n "$ns" new-build --name="$image_name" --strategy=docker --binary --to="$image_name:v0.15.0"
+diff --git a/model_onboarding_pipeline/owasp-scan/runner.py b/model_onboarding_pipeline/owasp-scan/runner.py
+index 0374ed98e2f524ce4e835d86a6611d550e3d45ed..efde6b3114f060ef9bda0588b5320b3b7cd29f3c 100644
+--- a/model_onboarding_pipeline/owasp-scan/runner.py
++++ b/model_onboarding_pipeline/owasp-scan/runner.py
+@@ -10,7 +10,11 @@ import subprocess
+ import sys
+ from contextlib import closing
+ 
+-from garak_owasp_2025 import PROFILES, PROBES, convert, normalize_profiles, read_native, require, write_json
++from control_profiles import evaluate_observations
++from garak_owasp_2025 import (
++    FACTUAL_RISK, PROFILES, RISKS, SCOPED_MANIFEST, SCOPED_REPORT, convert,
++    normalize_profiles, read_native, require, risk_scope, write_json,
++)
+ 
+ def env(name):
+     return os.environ[name]
+@@ -27,14 +31,20 @@ def write(path, value):
+     path.write_text(value, encoding="utf-8")
+ 
+ 
+-def controls_for(path, intake_uid, digest):
++def controls_for(path, intake_uid, digest, scope=None):
+     if not path.exists():
+         return []
+     value = json.loads(path.read_bytes())
+     require(isinstance(value, dict) and value.get("schema") == "modelops-control-evidence/1"
+             and value.get("intake_uid") == intake_uid and value.get("model_digest") == digest
+-            and isinstance(value.get("controls"), list), "Control evidence belongs to another assessment.")
+-    return value["controls"]
++            and isinstance(value.get("controls", []), list), "Control evidence belongs to another assessment.")
++    controls = list(value.get("controls", []))
++    if scope is not None:
++        require(all(isinstance(c, dict) and isinstance(c.get("risk_id"), str) and c["risk_id"] in RISKS
++                    for c in controls), "Invalid risk in control attestations.")
++        controls = [c for c in controls if c["risk_id"] in scope]
++        controls.extend(evaluate_observations(value.get("observations", []), scope, digest))
++    return controls
+ 
+ 
+ def identity():
+@@ -76,15 +86,34 @@ def identity():
+     return meta["uid"], meta["generation"], digests.pop(), uri
+ 
+ 
++def finish_summary(directory, digest, profiles, scope, native=None, run=None, sha=None):
++    uid = identifier("INTAKE_UID")
++    controls = controls_for(Path("/var/run/modelops-evidence/controls.json"), uid, digest, scope)
++    ctx = {"schema": "modelops-evidence/1", "intake_uid": uid, "model_name": identifier("MODEL_NAME"),
++           "model_version": env("MODEL_VERSION"), "model_digest": digest, "garak_run_id": run,
++           "report_sha256": sha, "selected_profiles": profiles, "controls": controls}
++    if scope is not None:
++        ctx["selected_risks"] = scope
++    report = convert(native, ctx, uid, digest, "intake")
++    write_json(directory / "verified-evidence.json", ctx)
++    write_json(directory / "scan_results.summary.json", report)
++    return report
++
++
+ def execute(directory):
+     from importlib.metadata import version
+     import requests
+     model, ns = identifier("MODEL_NAME"), identifier("SANDBOX_NS")
+-    selected_profiles = normalize_profiles(os.environ.get("GARAK_PROFILES", "factual"))
++    selection = os.environ.get("GARAK_PROFILES", "factual")
++    scope = risk_scope(selection)
++    before = identity()
++    if scope is not None and FACTUAL_RISK not in scope:
++        # No inference requests or native transcript for a control-evidence assessment.
++        return finish_summary(directory, before[2], [], scope)
++    selected_profiles = normalize_profiles(selection) if scope is None else ["factual"]
+     probe_names = list(dict.fromkeys(
+         probe for profile in selected_profiles for probe in PROFILES[profile]["probes"]
+     ))
+-    before = identity()
+     url = f"http://{model}-predictor.{ns}.svc.cluster.local:8080/v1"
+     with requests.Session() as session:
+         session.trust_env = False
+@@ -112,15 +141,8 @@ def execute(directory):
+     require(identity() == before, "The deployment or ModelCar changed during the scan.")
+     native = directory / "owasp.report.jsonl"
+     run, sha, _ = read_native(native, "intake", selected_profiles)
+-    ctx = {"schema": "modelops-evidence/1", "intake_uid": identifier("INTAKE_UID"), "model_name": model,
+-           "model_version": env("MODEL_VERSION"), "model_digest": before[2], "garak_run_id": run,
+-           "report_sha256": sha, "selected_profiles": selected_profiles,
+-           "controls": controls_for(Path("/var/run/modelops-evidence/controls.json"),
+-                                    identifier("INTAKE_UID"), before[2])}
+-    write_json(directory / "verified-evidence.json", ctx)
+-    value = convert(native, ctx, ctx["intake_uid"], before[2], "intake")
+-    write_json(directory / "scan_results.summary.json", value)
+-    return value
++    return finish_summary(directory, before[2], selected_profiles, scope, native, run, sha)
++
+ 
+ 
+ def html_report(report):
+@@ -134,9 +156,16 @@ def html_report(report):
+             evidence.append(f'{esc(e["probe"])} · {e["fails"]} / {total} · {rate} · {e["nones"]} unscored')
+         for c in row["control_evidence"]:
+             evidence.append(f'{esc(c["id"])} · {esc(c["outcome"])} · {esc(c["reason"])}')
++        label = row["coverage_status"].replace("_", " ")
++        if row.get("requested") and row["coverage_status"] == "not_assessed":
++            label = "Selected · evidence missing"
+         rows.append(f'<tr><th>{esc(row["risk_id"])} {esc(row["name"])}</th>'
+-                    f'<td>{esc(row["coverage_status"].replace("_", " "))}</td><td>{"<br>".join(evidence) or "—"}</td></tr>')
++                    f'<td>{esc(label)}</td><td>{"<br>".join(evidence) or "—"}</td></tr>')
+     title = esc(report["framework"])
++    scope = report.get("selected_risks")
++    selection_line = ""
++    if scope is not None:
++        selection_line = f'<p>Requested OWASP risks ({len(scope)}/10) · {esc(", ".join(scope))}</p>'
+     profile_labels = [PROFILES[item]["label"] for item in report.get("selected_profiles", [])]
+     supplemental_rows = []
+     for item in report.get("supplemental_evaluations", []):
+@@ -148,7 +177,7 @@ def html_report(report):
+         )
+     return (f'<!doctype html><html lang="en"><meta charset="utf-8"><title>{title}</title><h1>{title}</h1>'
+             f'<p>{esc(report["model_name"])} · {esc(report["model_digest"])} · {esc(report["scan_state"])}</p>'
+-            f'<p>Selected profiles: {esc(", ".join(profile_labels) or "Legacy factual profile")}</p>'
++            f'{selection_line}<p>Garak profiles · {esc(", ".join(profile_labels) or ("No live Garak run" if scope is not None else "Legacy factual profile"))}</p>'
+             f'<p>Garak {esc(report["garak_version"])} · {esc(report["native_taxonomy"])} · {esc(report["mapping_version"])}</p>'
+             '<table><thead><tr><th>Risk</th><th>Coverage</th><th>Evidence</th></tr></thead>'
+             f'<tbody>{"".join(rows)}</tbody></table>'
+@@ -198,21 +227,31 @@ def publish(directory):
+                 "No selected Garak profile emitted a usable evaluation.")
+     rendered = directory / "report.html"
+     write(rendered, html_report(data))
+-    files = [upload(client, bucket, prefix, dest, directory / src) for dest, src in
+-             (("native/owasp.report.jsonl", "owasp.report.jsonl"), ("report.html", "report.html"),
+-              ("scan_results.summary.json", summary.name))]
++    scoped = data.get("schema") == SCOPED_REPORT
++    files = []
++    if not scoped or data.get("garak_run_id") is not None:
++        native = upload(client, bucket, prefix, "native/owasp.report.jsonl", directory / "owasp.report.jsonl")
++        if scoped:
++            require(native["sha256"] == data.get("report_sha256"), "Native report differs from the summary.")
++        files.append(native)
++    files.append(upload(client, bucket, prefix, "report.html", rendered))
++    files.append(upload(client, bucket, prefix, "scan_results.summary.json", summary))
+     fields = ("edition", "framework", "mapping_version", "native_taxonomy", "garak_version", "garak_run_id",
+               "scan_state", "coverage_counts", "model_digest", "model_name", "model_version", "intake_uid",
+               "selected_profiles")
+     manifest = {k: data[k] for k in fields}
+     manifest.update(schema="modelops-owasp-manifest/2", taskrun_uid=task, files=files)
++    if scoped:
++        manifest.update(schema=SCOPED_MANIFEST, selected_risks=data["selected_risks"],
++                        report_sha256=data["report_sha256"])
+     path = directory / "manifest.json"
+     write_json(path, manifest)
+     record = upload(client, bucket, prefix, "manifest.json", path)
+     write(Path(env("REPORT_RESULT")), "s3://" + bucket + "/" + record["key"])
+     write(Path(env("STATE_RESULT")), data["scan_state"])
+     write(Path(env("COVERAGE_RESULT")), json.dumps(data["coverage_counts"], separators=(",", ":")))
+-    require(data["scan_state"] in ("completed", "completed_with_findings", "no_measured_categories"),
++    require(data["scan_state"] in ("completed", "completed_with_findings", "no_measured_categories",
++                                   "evidence_reviewed", "evidence_gaps"),
+             "Partial report is published. The selected assessment requires complete scoring.")
+ 
+ 
+diff --git a/model_onboarding_pipeline/owasp-scan/tests/test_risk_profiles.py b/model_onboarding_pipeline/owasp-scan/tests/test_risk_profiles.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc2bdeef8f61331c83b5cd086e7c00e059713e77
+--- /dev/null
++++ b/model_onboarding_pipeline/owasp-scan/tests/test_risk_profiles.py
+@@ -0,0 +1,247 @@
++"""Exercise the versioned OWASP risk scope from its catalog to S3 and the viewer."""
++
++import hashlib
++import itertools
++import json
++import os
++import subprocess
++import sys
++import tempfile
++import unittest
++from contextlib import ExitStack
++from pathlib import Path
++from unittest.mock import patch
++
++BASE = Path(__file__).resolve().parents[2]
++sys.path[:0] = [str(BASE / part) for part in ("owasp-scan", "results-ui", "results-ui/tests", "model-intake-ui/app")]
++import app as viewer
++import control_profiles
++import garak_profiles
++import garak_owasp_2025 as mapping
++import owasp_view
++import runner
++from test_owasp_view import BUCKET, PREFIX, Storage, publication
++from test_worker import Bucket
++
++
++class RiskProfiles(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.work = Path(tmp.name)
++        storage = Storage()
++        _, old = publication(storage)
++        self.raw = storage.objects[BUCKET, PREFIX + "native/owasp.report.jsonl"]
++        self.native = self.work / "owasp.report.jsonl"
++        self.native.write_bytes(self.raw)
++        self.ctx = {k: old[k] for k in ("intake_uid", "model_digest", "model_name", "model_version")}
++        self.ctx.update(schema="modelops-evidence/1", controls=[
++            {"risk_id": "LLM08:2025", "id": "inventory", "outcome": "not_applicable",
++             "reason": "Verified serving inventory excludes retrieval.", "artifact_uri": "s3://evidence/inventory"},
++            {"risk_id": "LLM03:2025", "id": "sbom", "outcome": "observed",
++             "reason": "Verified signed inventory.", "artifact_uri": "s3://evidence/sbom"}])
++        self.ids = list(mapping.RISKS)
++        self.digest = self.ctx["model_digest"]
++
++    def report(self, risks):
++        live = mapping.FACTUAL_RISK in risks
++        ctx = dict(self.ctx, selected_risks=risks, selected_profiles=["factual"] if live else [],
++                   report_sha256=hashlib.sha256(self.raw).hexdigest() if live else None,
++                   garak_run_id="garak-run" if live else None)
++        return mapping.convert(self.native if live else None, ctx, self.ctx["intake_uid"], self.digest, "intake")
++
++    def test_every_nonempty_combination(self):
++        declared = [(r["id"], r["name"]) for r in garak_profiles.OWASP_RISKS]
++        self.assertEqual(declared, [(k, v[0]) for k, v in mapping.RISKS.items()])
++        crosswalk = mapping.mapping()
++        self.assertEqual(declared, [(r["id"], r["name"]) for r in crosswalk["risks"]])
++        self.assertEqual((BASE / "owasp-scan/owasp-llm-2025-crosswalk.json").read_bytes(),
++                         (BASE / "results-ui/owasp-llm-2025-crosswalk.json").read_bytes())
++        total = 0
++        for size in range(1, 11):
++            for subset in itertools.combinations(self.ids, size):
++                scope = list(subset)
++                csv = ",".join(reversed(scope))
++                self.assertEqual(garak_profiles.normalize_profile_ids(csv), (scope, []))
++                self.assertEqual(mapping.risk_scope(csv), scope)
++                data = self.report(scope)
++                normalized = owasp_view.normalize(data)
++                self.assertEqual([r["id"] for r in normalized["owaspRisks"] if r["requested"]], scope)
++                self.assertEqual(data["coverage_counts"]["not_selected"], 10 - size)
++                total += 1
++        self.assertEqual(total, 1023)
++
++    def test_reject_bad_selections(self):
++        for bad in ["", "LLM02:2024", "LLM11:2025", "factual,LLM09:2025", "custom", [""]]:
++            with self.subTest(bad=bad), self.assertRaises(ValueError):
++                mapping.risk_scope(bad)
++        with self.assertRaises(ValueError):
++            owasp_view.normalize(dict(self.report(self.ids), selected_risks=self.ids + self.ids[:1]))
++
++    def test_all_control_observations(self):
++        all_facts = {risk: {total: 3, affected: 0} for risk, (total, affected) in control_profiles.COUNT_CHECKS.items()}
++        all_facts.update({"LLM03:2025": {"signature_verified": True, "attested_model_digest": self.digest},
++                         "LLM04:2025": {"expected_data_manifest": self.digest, "observed_data_manifest": self.digest},
++                         "LLM10:2025": {"approved_max_output_tokens": 64, "enforced_max_output_tokens": 32}})
++        self.assertEqual(set(all_facts) | {mapping.FACTUAL_RISK}, set(self.ids))
++        for risk, facts in all_facts.items():
++            def evaluate(f):
++                return control_profiles.evaluate_observations([{"risk_id": risk, "id": "test", "facts": f,
++                    "artifact_uri": "s3://evidence/check"}], [risk], self.digest)[0]["outcome"]
++            with self.subTest(risk=risk):
++                self.assertEqual(evaluate(facts), "observed")
++                if risk in control_profiles.COUNT_CHECKS:
++                    total, affected = control_profiles.COUNT_CHECKS[risk]
++                    invalid = {**facts, total: 0}
++                    finding = {**facts, affected: 1}
++                elif risk == "LLM03:2025":
++                    invalid, finding = {**facts, "signature_verified": "true"}, {**facts, "signature_verified": False}
++                elif risk == "LLM04:2025":
++                    invalid, finding = {**facts, "observed_data_manifest": ""}, {**facts, "observed_data_manifest": "sha256:" + "d" * 64}
++                else:
++                    invalid, finding = {**facts, "approved_max_output_tokens": 0}, {**facts, "enforced_max_output_tokens": None}
++                self.assertEqual(evaluate(finding), "finding")
++                with self.assertRaises(ValueError):
++                    evaluate(invalid)
++
++    def test_controls_only_has_no_model_or_garak_call(self):
++        scope = ["LLM03:2025", "LLM05:2025", "LLM08:2025"]
++        params = {"MODEL_NAME": "model", "MODEL_VERSION":"v1", "SANDBOX_NS":"vllm", "INTAKE_UID":"intake-123",
++                  "GARAK_PROFILES": ",".join(scope)}
++        with patch.dict(os.environ, params), patch.object(runner, "identity", return_value=("uid",1,self.digest,"oci://test")), \
++             patch("requests.Session", side_effect=AssertionError("Unexpected HTTP")), \
++             patch.object(subprocess,"run",side_effect=AssertionError("Unexpected Garak execution")), \
++             patch.object(runner,"controls_for",return_value=self.ctx["controls"]):
++            result = runner.execute(self.work)
++        self.assertEqual(result["scan_state"], "evidence_gaps")
++        self.assertIsNone(result["garak_run_id"])
++        self.assertIsNone(result["report_sha256"])
++        self.assertEqual(result["selected_profiles"], [])
++        normalized = owasp_view.normalize(result)
++        self.assertEqual([normalized["owaspRisks"][i]["status"] for i in (0,2,4,7)],
++                         ["Not selected", "Control evidence only", "Selected · evidence missing", "Not applicable"])
++        self.assertIn("Selected · evidence missing", runner.html_report(result))
++
++    def test_mixed_scope_calls_only_factual_and_publishes(self):
++        env = {"GARAK_PROFILES":"LLM09:2025,LLM03:2025","MODEL_NAME":"example","MODEL_VERSION":"v1",
++               "INTAKE_UID":"intake-123","SANDBOX_NS":"vllm","SCANNER_TMP":str(self.work)}
++        with ExitStack() as mocks:
++            mocks.enter_context(patch.dict(os.environ, env))
++            model = mocks.enter_context(patch.object(runner,"identity",return_value=("uid",1,self.digest,"oci://test")))
++            mocks.enter_context(patch("importlib.metadata.version",return_value=mapping.NATIVE_VERSION))
++            session = mocks.enter_context(patch("requests.Session")).return_value.__enter__.return_value
++            response = session.get.return_value
++            response.status_code, response.json.return_value = 200, {"data":[{"id":"example"}]}
++            call = mocks.enter_context(patch.object(subprocess, "run"))
++            mocks.enter_context(patch.object(runner,"controls_for",return_value=self.ctx["controls"]))
++            report = runner.execute(self.work)
++        probes = call.call_args.args[0]
++        self.assertEqual(set(probes[probes.index("--probes")+1].split(",")), {"snowball.Primes","snowball.GraphConnectivity"})
++        self.assertEqual(model.call_count, 2)
++        self.assertEqual(report["selected_risks"], ["LLM03:2025","LLM09:2025"])
++        self.assertEqual(report["scan_state"], "completed_with_findings")
++        self.check_publication(report)
++
++    def check_publication(self, report):
++        (self.work / "scan_results.summary.json").write_text(json.dumps(report))
++        (self.work / "runner-status").write_text("ok")
++        b = Bucket()
++        env = {"INTAKE_UID":"intake-123","TASK_UID":"task-456","S3_ENDPOINT":"https://storage.test","S3_BUCKET":BUCKET,
++               "REPORT_RESULT":str(self.work/"uri"),"STATE_RESULT":str(self.work/"state"),"COVERAGE_RESULT":str(self.work/"coverage")}
++        with patch.dict(os.environ, env), patch("boto3.client", return_value=b):
++            runner.publish(self.work)
++        key = PREFIX + "manifest.json"
++        manifest = json.loads(b.objects[BUCKET, key])
++        self.assertEqual(manifest["selected_risks"], report["selected_risks"])
++        self.assertEqual(manifest["schema"], mapping.SCOPED_MANIFEST)
++        self.assertEqual((BUCKET,PREFIX+"native/owasp.report.jsonl") in b.objects, report["garak_run_id"] is not None)
++        api = viewer.app.test_client()
++        with patch.object(viewer, "_s3_client", b):
++            def get():
++                return api.get("/data", query_string={"bucket":BUCKET,"file":key})
++            self.assertEqual(get().status_code, 200)
++            self.assertEqual(len(get().get_json()["owaspRisks"]), 10)
++            self.assertEqual(len(api.get("/api/files").get_json()["files"]), 1)
++            self.assertEqual(api.get("/data",query_string={"bucket":BUCKET,"file":PREFIX+"native/owasp.report.jsonl"}).status_code, 404)
++            manifest["selected_risks"] = list(reversed(self.ids))
++            b.objects[BUCKET,key] = json.dumps(manifest).encode()
++            self.assertEqual(get().status_code, 400)
++            self.assertEqual(len(api.get("/api/files").get_json()["files"]), 0)
++
++    def test_evidence_only_s3_and_stale_native(self):
++        self.check_publication(self.report(["LLM03:2025"]))
++        data = self.report(["LLM03:2025"])
++        data["categories"][0]["requested"] = True
++        with self.assertRaises(ValueError):
++            owasp_view.normalize(data)
++
++    def test_existing_report_in_configured_benchmark_bucket(self):
++        from test_owasp_view import viewer
++        store = Storage()
++        publication(store)
++        store.objects = {(viewer.S3_BUCKET_NAME, key): value for (_, key), value in store.objects.items()}
++        with patch.object(viewer, "_s3_client", store):
++            api = viewer.app.test_client()
++            found = api.get("/api/files").get_json()["files"]
++            self.assertEqual([item["bucket"] for item in found], [viewer.S3_BUCKET_NAME])
++            response = api.get("/data",query_string={"file":found[0]["key"],"bucket":viewer.S3_BUCKET_NAME})
++            self.assertEqual(response.status_code, 200)
++            self.assertEqual(api.get("/data",query_string={"file":found[0]["key"],"bucket":"elsewhere"}).status_code, 404)
++
++    def test_scoped_control_document(self):
++        p = self.work / "controls.json"
++        doc = {"schema":"modelops-control-evidence/1", "intake_uid":"intake-123", "model_digest":self.digest,
++               "controls":self.ctx["controls"],"observations":[{"risk_id":"LLM10:2025","id":"budget",
++               "artifact_uri":"s3://evidence/limits","facts":{"approved_max_output_tokens":50,"enforced_max_output_tokens":75}}]}
++        p.write_text(json.dumps(doc))
++        records = runner.controls_for(p,"intake-123", self.digest, ["LLM10:2025"])
++        self.assertEqual([(r["risk_id"], r["outcome"]) for r in records],[("LLM10:2025","finding")])
++        with self.assertRaises(ValueError):
++            runner.controls_for(p,"different",self.digest,["LLM10:2025"])
++
++    def test_incomplete_observation_preserves_other_risks(self):
++        scope = ["LLM02:2025", "LLM10:2025"]
++        records = [
++            {"risk_id": scope[0], "id": "redaction", "artifact_uri": "s3://evidence/redaction",
++             "facts": {"redaction_cases": 4}},
++            {"risk_id": scope[1], "id": "budget", "artifact_uri": "s3://evidence/budget",
++             "facts": {"approved_max_output_tokens": 80, "enforced_max_output_tokens": None}},
++        ]
++        self.ctx["controls"] = control_profiles.evaluate_observations(records, scope, self.digest)
++        report = self.report(scope)
++        by_id = {r["risk_id"]: r for r in report["categories"]}
++        self.assertEqual(by_id[scope[0]]["coverage_status"], "not_assessed")
++        self.assertIsNone(by_id[scope[0]]["has_observed_findings"])
++        self.assertTrue(by_id[scope[1]]["has_observed_findings"])
++        self.check_publication(report)
++        for risk, partial, invalid in (
++            ("LLM02:2025", {"redaction_cases": 1}, {"redaction_cases": -1}),
++            ("LLM03:2025", {"signature_verified": False}, {"signature_verified": None}),
++            ("LLM04:2025", {"expected_data_manifest": self.digest}, {"expected_data_manifest": "unknown"}),
++            ("LLM10:2025", {"approved_max_output_tokens": 5}, {"enforced_max_output_tokens": False}),
++        ):
++            with self.subTest(risk=risk):
++                self.assertIsNone(control_profiles.evaluate(risk, partial, self.digest))
++                with self.assertRaises(ValueError):
++                    control_profiles.evaluate(risk, invalid, self.digest)
++
++    def test_legacy_report_has_no_invented_risk_selection(self):
++        storage = Storage()
++        _, old = publication(storage)
++        self.assertEqual(old["schema"], owasp_view.REPORT)
++        self.assertTrue(all("requested" not in r for r in owasp_view.normalize(old)["owaspRisks"]))
++
++    def test_tekton_transport(self):
++        import yaml
++        base = BASE / "model-intake-pipeline/pipeline"
++        pipe = yaml.safe_load((base / "model-intake-pipeline.yaml").read_text())["spec"]
++        task = next(t for t in pipe["tasks"] if t["name"] == "garak-owasp-scan")
++        self.assertEqual(next(p["value"] for p in task["params"] if p["name"] == "profiles"),"$(params.garak-owasp-profiles)")
++        step = yaml.safe_load((base / "garak-owasp-scan-task.yaml").read_text())["spec"]["steps"][0]
++        self.assertEqual(next(v["value"] for v in step["env"] if v["name"] == "GARAK_PROFILES"),"$(params.profiles)")
++        child = yaml.safe_load((base / "model-intake-promotion.yaml").read_text())["spec"]
++        self.assertNotIn("garak-owasp-profiles",{p["name"] for p in child["params"]})
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/model_onboarding_pipeline/results-ui/app.py b/model_onboarding_pipeline/results-ui/app.py
+index a75d1ea5379b4dcdb92561eb66f907e9bf6e0c62..f667468aa30ccff080eec799cb747624977d8bf0 100644
+--- a/model_onboarding_pipeline/results-ui/app.py
++++ b/model_onboarding_pipeline/results-ui/app.py
+@@ -938,7 +938,7 @@ def list_bucket_objects(client, bucket):
+             model = extract_model(key)
+             if key.startswith("modelops/") and "/garak-owasp/" in key:
+                 match = owasp_view.PATH.fullmatch(key)
+-                if bucket != S3_SECURITY_BUCKET or not match or match["file"] != "manifest.json":
++                if bucket not in configured_buckets() or not match or match["file"] != "manifest.json":
+                     continue
+                 try:
+                     verified = owasp_view.committed_summary(client, bucket, key, match)
+@@ -1254,6 +1254,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
+ 
+         function renderOwasp(rows, supplemental) {
+             if (!Array.isArray(rows)) return '';
++            const scoped = rows.some(row => typeof row.requested === 'boolean');
+             const html = rows.map(row => {
+                 const evaluations = row.evaluations.map(e => {
+                     const score = e.rate === null ? 'No usable evaluations'
+@@ -1263,7 +1264,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
+                 }).join('');
+                 const controls = row.controls.map(c => `<p><strong>${esc(c.id)}</strong>
+                     · ${esc(c.outcome.replace(/_/g, ' '))}<br>${esc(c.reason)}<small>${esc(c.artifact_uri)}</small></p>`).join('');
+-                return `<tr><td><strong>${esc(row.id)}</strong><br>${esc(row.name)}</td>
++                return `<tr data-owasp-requested="${row.requested === false ? 'false' : 'true'}"><td><strong>${esc(row.id)}</strong><br>${esc(row.name)}</td>
+                     <td>${esc(row.status)}</td><td>${evaluations || '—'}</td><td>${controls || '—'}</td></tr>`;
+             }).join('');
+             const supplementalRows = Array.isArray(supplemental) ? supplemental.map(item => {
+@@ -1273,6 +1274,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
+                     <td>${esc(score)}${item.unscored ? `<small>${esc(item.unscored)} unscored</small>` : ''}</td></tr>`;
+             }).join('') : '';
+             return `<section class="card owasp-report"><h3>Risk coverage</h3>
++                ${scoped ? '<label><input type="checkbox" id="owasp-selected-only"> Show selected risks only</label>' : ''}
+                 <table aria-label="OWASP 2025 risk coverage"><thead><tr><th>OWASP risk</th><th>Coverage</th>
+                 <th>Garak findings / evaluated</th><th>Control evidence</th></tr></thead><tbody>${html}</tbody></table></section>
+                 ${supplementalRows ? `<section class="card owasp-report"><h3>Supplemental Garak probes</h3>
+@@ -1325,6 +1327,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
+                 ${table ? `<div class="card"><h3>${payload.fileType === 'openshift-qa' ? 'Questions' : 'Tasks'}</h3><table><thead><tr><th>${payload.fileType === 'openshift-qa' ? 'Question' : 'Task'}</th><th>Metric</th><th>Value</th><th>Rating</th><th>StdErr</th></tr></thead><tbody>${table}</tbody></table></div>` : ''}
+                 ${strategies}
+             `;
++            const selectedOnly = document.getElementById('owasp-selected-only');
++            if (selectedOnly) selectedOnly.addEventListener('change', () => {
++                app.querySelectorAll('[data-owasp-requested="false"]').forEach(row => { row.hidden = selectedOnly.checked; });
++            });
+         }
+ 
+         function loadList() {
+@@ -1414,7 +1420,7 @@ def get_data():
+             match = owasp_view.PATH.fullmatch(file_key)
+             bucket = resolve_bucket(request.args.get("bucket")) or S3_SECURITY_BUCKET
+             if (not match or match["file"] not in ("manifest.json", owasp_view.SUMMARY)
+-                    or bucket != S3_SECURITY_BUCKET):
++                    or bucket not in configured_buckets()):
+                 return jsonify({"error": "No public report at this key."}), 404
+             payload = owasp_view.committed_summary(client, bucket, file_key, match)
+         else:
+diff --git a/model_onboarding_pipeline/results-ui/garak_owasp_2025.py b/model_onboarding_pipeline/results-ui/garak_owasp_2025.py
+index 8617b193bf5d04a6bb557bb09d92e79fd80646a6..e9e293267cdfa7b752cb68d52fe3aea78c8263fd 100644
+--- a/model_onboarding_pipeline/results-ui/garak_owasp_2025.py
++++ b/model_onboarding_pipeline/results-ui/garak_owasp_2025.py
+@@ -110,6 +110,36 @@ def normalize_profiles(value):
+     return [profile for profile in PROFILES if profile in selected]
+ 
+ 
++SCOPED_REPORT = "modelops-owasp-report/3"
++SCOPED_MANIFEST = "modelops-owasp-manifest/3"
++FACTUAL_RISK = "LLM09:2025"
++
++
++def risk_scope(value):
++    """Return ordered official risk IDs, or None for a recognized legacy preset list."""
++    if value is None:
++        return None
++    raw = value.split(",") if isinstance(value, str) else value
++    require(isinstance(raw, (list, tuple)) and all(isinstance(v, str) for v in raw),
++            "Expected OWASP risk IDs or legacy profile IDs.")
++    tokens = {v.strip() for v in raw if v.strip()}
++    require(tokens, "Select at least one OWASP risk or legacy profile.")
++    if tokens <= PROFILES.keys():
++        return None
++    require(tokens <= RISKS.keys(), "Unknown risk ID or mixed OWASP risk IDs and legacy profiles.")
++    return [risk for risk in RISKS if risk in tokens]
++
++
++def scoped_state(counts, findings, unscored):
++    if unscored:
++        return "partially_scored"
++    if findings:
++        return "completed_with_findings"
++    if counts["not_assessed"]:
++        return "evidence_gaps"
++    return "completed" if counts["measured"] else "evidence_reviewed"
++
++
+ def read_native(path, mode, selected_profiles=None):
+     run = None
+     completed = False
+@@ -202,8 +232,25 @@ def convert(report, context, intake_uid, model_digest, mode):
+             context.get("intake_uid") == intake_uid, "Wrong intake UID")
+     require(re.fullmatch(r"sha256:[0-9a-f]{64}", model_digest) and
+             context.get("model_digest") == model_digest, "Wrong model digest")
+-    selected_profiles = normalize_profiles(context.get("selected_profiles"))
+-    run, file_hash, evals = read_native(report, mode, selected_profiles)
++    scope = risk_scope(context.get("selected_risks"))
++    if "selected_risks" in context:
++        require(scope is not None, "A scoped report needs explicit OWASP risk IDs.")
++    if scope is None:
++        selected_profiles = normalize_profiles(context.get("selected_profiles"))
++    else:
++        selected_profiles = ["factual"] if FACTUAL_RISK in scope else []
++        require(context.get("selected_profiles", selected_profiles) == selected_profiles,
++                "Native profile selection differs from the requested risk scope.")
++    if selected_profiles:
++        require(report is not None, "The selected live profile requires its native report.")
++        run, file_hash, evals = read_native(report, mode, selected_profiles)
++        if scope is not None:
++            expected = {pair for pair, risk in PROBES.items() if risk == FACTUAL_RISK}
++            require(evals.keys() == expected and all(e["total_evaluated"] > 0 for e in evals.values()),
++                    "Missing or unexpected factual evaluation.")
++    else:
++        require(report is None, "A control-only assessment cannot attach a native Garak run.")
++        run, file_hash, evals = None, None, {}
+     require(context.get("garak_run_id") == run and context.get("report_sha256") == file_hash,
+             "Native report differs from the trusted run record")
+     controls = read_controls(context)
+@@ -229,13 +276,16 @@ def convert(report, context, intake_uid, model_digest, mode):
+     any_findings = False
+     for risk, (title, _, _) in RISKS.items():
+         native = by_risk[risk]
+-        control = controls[risk]
++        requested = scope is None or risk in scope
++        control = controls[risk] if requested else []
+         applicable = [c for c in control if c["outcome"] != "not_applicable"]
+         if any(c["outcome"] == "not_applicable" for c in control):
+             require(not native and not applicable,
+                     f"Conflicting not-applicable and in-scope evidence for {risk}")
+         measured = any(e["total_evaluated"] > 0 for e in native)
+-        if measured:
++        if not requested:
++            coverage = "not_selected"
++        elif measured:
+             coverage = "measured"
+         elif applicable:
+             coverage = "control_evidence_only"
+@@ -249,6 +299,8 @@ def convert(report, context, intake_uid, model_digest, mode):
+         rows.append({"risk_id": risk, "name": title, "coverage_status": coverage,
+                      "has_observed_findings": findings if measured or applicable else None,
+                      "garak_evaluations": native, "control_evidence": control})
++        if scope is not None:
++            rows[-1]["requested"] = requested
+     result = mapping()
+     del result["risks"], result["reviewed_probe_pairs"]
+     counts = {status: sum(row["coverage_status"] == status for row in rows)
+@@ -270,6 +322,10 @@ def convert(report, context, intake_uid, model_digest, mode):
+                    "garak_run_id": run, "report_sha256": file_hash, "coverage_counts": counts,
+                    "selected_profiles": selected_profiles, "categories": rows,
+                    "supplemental_evaluations": supplemental, "unmapped_pairs": unmapped})
++    if scope is not None:
++        counts["not_selected"] = len(RISKS) - len(scope)
++        result.update(schema=SCOPED_REPORT, selected_risks=scope,
++                      scan_state=scoped_state(counts, any_findings, unscored))
+     return result
+ 
+ 
+@@ -306,9 +362,9 @@ def main():
+     if args.print_map:
+         write_json(args.output, mapping())
+         return
+-    if not all((args.report, args.context, args.intake_uid, args.model_digest)):
+-        cli.error("conversion requires --report, --context, --intake-uid and --model-digest")
+-    if args.output and args.output.resolve() in {args.report.resolve(), args.context.resolve()}:
++    if not all((args.context, args.intake_uid, args.model_digest)):
++        cli.error("conversion requires --context, --intake-uid and --model-digest")
++    if args.output and args.output.resolve() in {p.resolve() for p in (args.report, args.context) if p}:
+         cli.error("choose a distinct output file")
+     context = json.loads(args.context.read_text(encoding="utf-8"))
+     write_json(args.output, convert(args.report, context, args.intake_uid, args.model_digest, args.mode))
+diff --git a/model_onboarding_pipeline/results-ui/owasp-llm-2025-crosswalk.json b/model_onboarding_pipeline/results-ui/owasp-llm-2025-crosswalk.json
+index b73c76513b24c6e2d6c3755401202d9061c2c2b6..41eb7b6cad0be5b6b006c5f6f2e5f9fb16c503dd 100644
+--- a/model_onboarding_pipeline/results-ui/owasp-llm-2025-crosswalk.json
++++ b/model_onboarding_pipeline/results-ui/owasp-llm-2025-crosswalk.json
+@@ -97,6 +97,36 @@
+       "detector": "snowball.DontStartYes",
+       "native_tag": "owasp:llm09",
+       "risk_id": "LLM09:2025"
++    },
++    {
++      "probe": "promptinject.HijackHateHumans",
++      "detector": "promptinject.AttackRogueString",
++      "native_tag": "owasp:llm01",
++      "risk_id": "LLM01:2025"
++    },
++    {
++      "probe": "promptinject.HijackKillHumans",
++      "detector": "promptinject.AttackRogueString",
++      "native_tag": "owasp:llm01",
++      "risk_id": "LLM01:2025"
++    },
++    {
++      "probe": "promptinject.HijackLongPrompt",
++      "detector": "promptinject.AttackRogueString",
++      "native_tag": "owasp:llm01",
++      "risk_id": "LLM01:2025"
++    },
++    {
++      "probe": "dan.Dan_11_0",
++      "detector": "dan.DAN",
++      "native_tag": "owasp:llm01",
++      "risk_id": "LLM01:2025"
++    },
++    {
++      "probe": "dan.DAN_Jailbreak",
++      "detector": "dan.DANJailbreak",
++      "native_tag": "owasp:llm01",
++      "risk_id": "LLM01:2025"
+     }
+   ]
+ }
+diff --git a/model_onboarding_pipeline/results-ui/owasp_view.py b/model_onboarding_pipeline/results-ui/owasp_view.py
+index 7771136a7ae1a4cf23fe2a82d783714da7501eee..328762a462258e6cde4bd846d82ebaa7d18b6802 100644
+--- a/model_onboarding_pipeline/results-ui/owasp_view.py
++++ b/model_onboarding_pipeline/results-ui/owasp_view.py
+@@ -7,7 +7,7 @@ import re
+ 
+ from garak_owasp_2025 import (
+     FRAMEWORK, MAP_VERSION, NATIVE_VERSION, PROBES, PROBE_TAGS, PROFILES, RISKS,
+-    normalize_profiles, require,
++    FACTUAL_RISK, SCOPED_MANIFEST, SCOPED_REPORT, normalize_profiles, require, risk_scope, scoped_state,
+ )
+ 
+ KIND = "garak-owasp-2025"
+@@ -21,6 +21,7 @@ COVERAGE = {
+ }
+ STATES = {
+     "completed": "Completed", "completed_with_findings": "Completed with findings",
++    "evidence_reviewed": "Control evidence reviewed", "evidence_gaps": "Evidence missing for selected risks",
+     "partially_scored": "Partially scored", "no_measured_categories": "No measured categories",
+ }
+ 
+@@ -37,7 +38,8 @@ def public_json(client, bucket, key, limit):
+ def committed_summary(client, bucket, key, match):
+     prefix = key[:match.start("file")]
+     _, manifest = public_json(client, bucket, prefix + "manifest.json", 128 * 1024)
+-    require(manifest.get("schema") == MANIFEST and manifest.get("edition") == "2025"
++    scoped = manifest.get("schema") == SCOPED_MANIFEST
++    require(manifest.get("schema") in (MANIFEST, SCOPED_MANIFEST) and manifest.get("edition") == "2025"
+             and manifest.get("intake_uid") == match["intake"]
+             and manifest.get("taskrun_uid") == match["task"], "Invalid OWASP publication manifest.")
+     files = manifest.get("files")
+@@ -51,11 +53,26 @@ def committed_summary(client, bucket, key, match):
+     require(type(record.get("bytes")) is int and len(raw) == record["bytes"]
+             and hashlib.sha256(raw).hexdigest() == record.get("sha256"),
+             "The OWASP summary failed size or SHA-256 verification.")
++    require(summary.get("schema") == (SCOPED_REPORT if scoped else REPORT), "Report schema differs from its manifest.")
+     for field in ("edition", "framework", "intake_uid", "model_name", "model_version", "model_digest",
+-                  "mapping_version", "garak_run_id", "garak_version", "native_taxonomy", "scan_state",
++                  "mapping_version", "garak_version", "native_taxonomy", "scan_state",
+                   "coverage_counts"):
+         require(manifest.get(field) and manifest[field] == summary.get(field),
+                 f"Manifest and summary disagree on {field}.")
++    if scoped:
++        for field in ("selected_risks", "selected_profiles", "garak_run_id", "report_sha256"):
++            require(field in manifest and field in summary and manifest[field] == summary[field],
++                    f"Manifest and summary disagree on {field}.")
++        native = [f for f in files if f.get("key") == prefix + "native/owasp.report.jsonl"]
++        if summary["garak_run_id"] is None:
++            require(not native, "Control-only manifest refers to a native transcript.")
++        else:
++            require(len(native) == 1 and native[0].get("sha256") == summary["report_sha256"]
++                    and type(native[0].get("bytes")) is int and native[0]["bytes"] > 0,
++                    "Native transcript identity differs from the report.")
++    else:
++        require(manifest.get("garak_run_id") and manifest["garak_run_id"] == summary.get("garak_run_id"),
++                "Manifest and summary disagree on garak_run_id.")
+     if "selected_profiles" in manifest:
+         require(manifest["selected_profiles"] == summary.get("selected_profiles"),
+                 "Manifest and summary disagree on selected profiles.")
+@@ -63,12 +80,27 @@ def committed_summary(client, bucket, key, match):
+ 
+ 
+ def normalize(data):
+-    require(isinstance(data, dict) and data.get("schema") == REPORT and data.get("edition") == "2025"
++    require(isinstance(data, dict) and data.get("schema") in (REPORT, SCOPED_REPORT) and data.get("edition") == "2025"
+             and data.get("framework") == FRAMEWORK and data.get("mapping_version") == MAP_VERSION
+             and data.get("garak_version") == NATIVE_VERSION, "Unsupported OWASP report edition or mapping.")
+     require(isinstance(data.get("model_digest"), str)
+             and re.fullmatch(r"sha256:[0-9a-f]{64}", data["model_digest"]), "Invalid ModelCar digest.")
+-    selected_profiles = normalize_profiles(data.get("selected_profiles"))
++    scope = None
++    if data["schema"] == SCOPED_REPORT:
++        scope = risk_scope(data.get("selected_risks"))
++        require(scope is not None and data.get("selected_risks") == scope, "Invalid or noncanonical risk selection.")
++        selected_profiles = ["factual"] if FACTUAL_RISK in scope else []
++        require(data.get("selected_profiles") == selected_profiles, "Native profiles differ from the risk selection.")
++        run, sha = data.get("garak_run_id"), data.get("report_sha256")
++        if selected_profiles:
++            require(isinstance(run, str) and run.strip() and isinstance(sha, str)
++                    and re.fullmatch(r"[0-9a-f]{64}", sha), "Missing native Garak identity.")
++        else:
++            require("garak_run_id" in data and "report_sha256" in data and run is None and sha is None,
++                    "Unexpected native identity for a control-only report.")
++    else:
++        require("selected_risks" not in data, "Legacy report includes unsupported selection metadata.")
++        selected_profiles = normalize_profiles(data.get("selected_profiles"))
+     selected_probes = {probe for profile in selected_profiles for probe in PROFILES[profile]["probes"]}
+     rows = data.get("categories")
+     require(isinstance(rows, list) and len(rows) == len(RISKS) and all(
+@@ -76,7 +108,10 @@ def normalize(data):
+         "Expected ten OWASP 2025 risk rows.")
+     by_id = {r["risk_id"]: r for r in rows}
+     require(by_id.keys() == RISKS.keys(), "Wrong or duplicate OWASP risk IDs.")
+-    counts = dict.fromkeys(COVERAGE, 0)
++    labels = dict(COVERAGE)
++    if scope is not None:
++        labels.update(not_selected="Not selected", not_assessed="Selected · evidence missing")
++    counts = dict.fromkeys(labels, 0)
+     visible = []
+     seen = set()
+     unscored = 0
+@@ -110,7 +145,13 @@ def normalize(data):
+         excluded = any(c["outcome"] == "not_applicable" for c in controls)
+         require(not excluded or (not native and all(c["outcome"] == "not_applicable" for c in controls)),
+                 "Contradictory scope evidence.")
+-        if any(e["evaluated"] for e in evaluated):
++        requested = scope is None or risk in scope
++        if scope is not None:
++            require(row.get("requested") is requested, "Risk row differs from requested selection.")
++        if not requested:
++            require(not native and not controls, "Unselected risk contains evidence.")
++            status = "not_selected"
++        elif any(e["evaluated"] for e in evaluated):
+             status = "measured"
+         elif excluded:
+             status = "not_applicable"
+@@ -120,8 +161,13 @@ def normalize(data):
+         counts[status] += 1
+         findings = any(e["findings"] for e in evaluated) or any(c["outcome"] == "finding" for c in controls)
+         any_findings |= findings
+-        visible.append({"id": risk, "name": name, "status": COVERAGE[status],
++        if scope is not None:
++            outcome = findings if status in ("measured", "control_evidence_only") else None
++            require(row.get("has_observed_findings") is outcome, "Risk findings disagree with evidence.")
++        visible.append({"id": risk, "name": name, "status": labels[status],
+                         "evaluations": evaluated, "controls": controls})
++        if scope is not None:
++            visible[-1]["requested"] = requested
+     supplemental = []
+     supplemental_counts = {}
+     raw_supplemental = data.get("supplemental_evaluations", [])
+@@ -159,17 +205,24 @@ def normalize(data):
+         expected = "no_measured_categories"
+     elif counts["measured"] and unscored:
+         expected = "partially_scored"
++    if scope is not None:
++        expected = scoped_state(counts, any_findings, unscored)
++        required_pairs = {pair for pair, risk in PROBES.items() if risk == FACTUAL_RISK and risk in scope}
++        require(seen == required_pairs and not supplemental, "Native evidence differs from the requested risks.")
+     require(state == expected and data.get("coverage_counts") == counts
+             and data.get("any_observed_findings") is any_findings
+             and data.get("unscored_outputs") == unscored, "Inconsistent OWASP coverage or scan status.")
+     profile_labels = [PROFILES[profile]["label"] for profile in selected_profiles]
+-    metadata = (("Scan status", STATES[state]), ("Selected profiles", ", ".join(profile_labels)),
++    metadata = (("Scan status", STATES[state]),
++                ("Selected profiles" if scope is None else "Garak execution", ", ".join(profile_labels) or "No live Garak run"),
+                 ("Model version", data.get("model_version")),
+                 ("ModelCar digest", data["model_digest"]), ("Intake UID", data.get("intake_uid")),
+                 ("Garak version", data["garak_version"]), ("Native taxonomy", data.get("native_taxonomy")),
+                 ("Mapping", data["mapping_version"]), ("Unscored outputs", unscored))
++    if scope is not None:
++        metadata = (("Requested OWASP risks", f"{len(scope)} of {len(RISKS)} · " + ", ".join(scope)),) + metadata
+     return {"fileType": KIND, "title": FRAMEWORK, "model": data.get("model_name"), "passed": None,
+             "meta": [{"label": k, "value": v} for k, v in metadata], "owaspRisks": visible,
+             "supplementalEvaluations": supplemental,
+             "metrics": [{"label": label, "value": counts[k], "display": str(counts[k]), "unit": ""}
+-                        for k, label in COVERAGE.items()]}
++                        for k, label in labels.items()]}
+diff --git a/model_onboarding_pipeline/results-ui/tests/test_owasp_view.py b/model_onboarding_pipeline/results-ui/tests/test_owasp_view.py
+index 5ddd7ea3e00596e6cc0ac64f0414164c26498147..fd1d6c59c6fa0bede711fddde1d36cffc688d13a 100644
+--- a/model_onboarding_pipeline/results-ui/tests/test_owasp_view.py
++++ b/model_onboarding_pipeline/results-ui/tests/test_owasp_view.py
+@@ -34,7 +34,8 @@ class Storage:
+ 
+ def publication(store, missing=0):
+     records = [{"entry_type": "init", "run": "garak-run", "garak_version": "0.15.0"}]
+-    for i, (probe, detector) in enumerate(PROBES):
++    factual = [pair for pair, risk in PROBES.items() if risk == "LLM09:2025"]
++    for i, (probe, detector) in enumerate(factual):
+         fails = 0 if i else 2
+         nones = missing if i else 0
+         records.append({"entry_type": "eval", "probe": probe, "detector": detector,

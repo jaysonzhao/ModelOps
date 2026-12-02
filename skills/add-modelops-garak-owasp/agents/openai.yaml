@@ -1,8 +1,8 @@
 interface:
-  display_name: Integrate Garak with OWASP LLM Top 10 (2025)
-  short_description: Map Garak findings to OWASP 2025 and publish S3 evidence.
-  default_prompt: Use $add-modelops-garak-owasp to add an OWASP LLM 2025 report to
-    ModelOps intake.
+  display_name: ModelOps OWASP LLM 2025 workflow
+  short_description: Select risks, verify evidence, and publish OWASP reports.
+  default_prompt: Use $add-modelops-garak-owasp to implement or operate ModelOps
+    OWASP LLM 2025 intake selections, evidence, scans, and reports.
   icon_small: assets/icon.svg
   icon_large: assets/icon.svg
 policy:

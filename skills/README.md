@@ -6,9 +6,9 @@
 | --- | --- |
 | [build-modelops-modelcar](build-modelops-modelcar/SKILL.md) | Ingest Hugging Face and supported URI sources, build an internal ModelCar, and publish a verified Quay reference after sandbox teardown. |
 | [split-modelops-promotion](split-modelops-promotion/SKILL.md) | Carry the verified digest and request context from the sandbox run into an automatically created promotion run. |
-| [add-modelops-garak-owasp](add-modelops-garak-owasp/SKILL.md) | Add the opt-in Garak OWASP LLM 2025 scan, verified S3 evidence, and request/results UI links. |
+| [add-modelops-garak-owasp](add-modelops-garak-owasp/SKILL.md) | Implement and operate the consolidated OWASP LLM 2025 workflow: default-off ten-risk selection, legacy preset compatibility, LLM09 Garak checks, digest-bound evidence for the other risks, report viewing, S3 verification, and responsive UI checks. |
 
-The OWASP skill includes the reference patch, crosswalk, and converter. The patch targets the baseline commit recorded in its README; the implementation in this repository has since evolved. Review the current files before applying it.
+The OWASP skill consolidates the original scan and ten-risk/evidence guidance. It includes historical upgrade patches, offline checks, and the live upload verifier. Review the current files before applying any patch. The ModelCar and promotion skills remain separate workflows.
 
 ## Deployment and operations
 

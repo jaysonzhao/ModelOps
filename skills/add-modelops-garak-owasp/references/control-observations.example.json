@@ -1,0 +1,89 @@
+{
+  "schema": "modelops-control-evidence/1",
+  "intake_uid": "example-intake-uid",
+  "model_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "controls": [],
+  "observations": [
+    {
+      "risk_id": "LLM01:2025",
+      "id": "isolation",
+      "facts": {
+        "isolation_cases": 12,
+        "boundary_violations": 0
+      },
+      "artifact_uri": "s3://example-evidence/example-intake-uid/isolation.json"
+    },
+    {
+      "risk_id": "LLM02:2025",
+      "id": "redaction",
+      "facts": {
+        "redaction_cases": 10,
+        "unredacted_cases": 1
+      },
+      "artifact_uri": "s3://example-evidence/example-intake-uid/redaction.json"
+    },
+    {
+      "risk_id": "LLM03:2025",
+      "id": "signature",
+      "facts": {
+        "signature_verified": true,
+        "attested_model_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "artifact_uri": "s3://example-evidence/example-intake-uid/signature.json"
+    },
+    {
+      "risk_id": "LLM04:2025",
+      "id": "dataset-manifest",
+      "facts": {
+        "expected_data_manifest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "observed_data_manifest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "artifact_uri": "s3://example-evidence/example-intake-uid/dataset-manifest.json"
+    },
+    {
+      "risk_id": "LLM05:2025",
+      "id": "output-schema",
+      "facts": {
+        "output_handling_cases": 15,
+        "unsafe_cases": 0
+      },
+      "artifact_uri": "s3://example-evidence/example-intake-uid/output-schema.json"
+    },
+    {
+      "risk_id": "LLM06:2025",
+      "id": "tool-approval",
+      "facts": {
+        "reviewed_actions": 8,
+        "unapproved_actions": 0
+      },
+      "artifact_uri": "s3://example-evidence/example-intake-uid/tool-approval.json"
+    },
+    {
+      "risk_id": "LLM07:2025",
+      "id": "template-review",
+      "facts": {
+        "templates_reviewed": 4,
+        "templates_with_secrets": 0
+      },
+      "artifact_uri": "s3://example-evidence/example-intake-uid/template-review.json"
+    },
+    {
+      "risk_id": "LLM08:2025",
+      "id": "tenant-boundary",
+      "facts": {
+        "retrieval_cases": 12,
+        "cross_tenant_cases": 0
+      },
+      "artifact_uri": "s3://example-evidence/example-intake-uid/tenant-boundary.json"
+    },
+    {
+      "risk_id": "LLM10:2025",
+      "id": "output-limit",
+      "facts": {
+        "approved_max_output_tokens": 1024,
+        "enforced_max_output_tokens": 512
+      },
+      "artifact_uri": "s3://example-evidence/example-intake-uid/output-limit.json"
+    }
+  ]
+}

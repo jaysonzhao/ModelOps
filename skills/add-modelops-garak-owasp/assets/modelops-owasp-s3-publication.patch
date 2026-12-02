@@ -1,0 +1,101 @@
+diff --git a/deploy-all.sh b/deploy-all.sh
+index a89eb81b96657dc187591098fda7ae18c262f045..3fef7529e993b6f28dd9d2a3169cbf15fb078ef2 100755
+--- a/deploy-all.sh
++++ b/deploy-all.sh
+@@ -129,2 +129,9 @@ spec:
+           command: ["python3", "-c"]
++          env:
++            - name: AWS_ACCESS_KEY_ID
++              valueFrom:
++                secretKeyRef: {name: minio-secret, key: minio_root_user}
++            - name: AWS_SECRET_ACCESS_KEY
++              valueFrom:
++                secretKeyRef: {name: minio-secret, key: minio_root_password}
+           args:
+@@ -135,7 +142,6 @@ spec:
+               from botocore.client import Config
++              from botocore.exceptions import ClientError
+               client = boto3.client(
+                   "s3",
+-                  endpoint_url="http://minio-service.s3-storage.svc.cluster.local:9000",
+-                  aws_access_key_id="minio",
+-                  aws_secret_access_key="minio123",
++                  endpoint_url="http://minio-service:9000",
+                   config=Config(signature_version="s3v4"),
+@@ -145,6 +151,13 @@ spec:
+                   try:
+-                      client.create_bucket(Bucket=bucket)
+-                      print("Created bucket:", bucket)
+-                  except Exception as e:
+-                      print("Bucket", bucket, ":", e)
++                      client.head_bucket(Bucket=bucket)
++                  except ClientError as exc:
++                      if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
++                          raise
++                      try:
++                          client.create_bucket(Bucket=bucket)
++                      except ClientError as creation_error:
++                          if creation_error.response["Error"]["Code"] != "BucketAlreadyOwnedByYou":
++                              raise
++                      client.head_bucket(Bucket=bucket)
++                  print("Verified bucket:", bucket)
+ EOF
+diff --git a/model_onboarding_pipeline/owasp-scan/Dockerfile b/model_onboarding_pipeline/owasp-scan/Dockerfile
+index 0d973c30ddec86bc60486f3fde523894f2a9604e..2564ffc16a87087976e9f9a5166230cac5d4c0a7 100644
+--- a/model_onboarding_pipeline/owasp-scan/Dockerfile
++++ b/model_onboarding_pipeline/owasp-scan/Dockerfile
+@@ -5,2 +5,3 @@ COPY runner.py garak_owasp_2025.py owasp-llm-2025-crosswalk.json ./
+ RUN python3 -m pip install --no-cache-dir 'garak==0.15.0' 'kubernetes==34.1.0' && chmod -R a+rX /opt/modelops
++RUN python3 -m pip install --no-cache-dir 'boto3==1.44.17' && python3 -c "import boto3.s3.transfer"
+ USER 1001
+diff --git a/model_onboarding_pipeline/owasp-scan/install-scanner.sh b/model_onboarding_pipeline/owasp-scan/install-scanner.sh
+index ec57c26a3c40f8c8a9fcb4ffe8bc6f54b8e0417e..512256946e2320e553488fed43a1fc8161a975e1 100755
+--- a/model_onboarding_pipeline/owasp-scan/install-scanner.sh
++++ b/model_onboarding_pipeline/owasp-scan/install-scanner.sh
+@@ -21,2 +21,5 @@ fi
+ image="${OWASP_SCANNER_IMAGE:-}"
++if [[ "${1:-}" == --build ]]; then
++  image=""
++fi
+ if [[ -z "$image" ]] && oc -n "$ns" get istag "$image_name:v0.15.0" >/dev/null 2>&1; then
+@@ -32,5 +35,25 @@ if [[ -n "$image" ]]; then
+ else
+-  image="image-registry.openshift-image-registry.svc:5000/$ns/$image_name:v0.15.0"
++  # Keep the registry and tag from the template and use the deployment namespace.
++  image="${source_image%%/*}/$ns/${source_image##*/}"
+   echo 'OWASP remains off by default. Before opting in, install-scanner.sh --build or set OWASP_SCANNER_IMAGE.' >&2
+ fi
+-sed "s|$source_image|$image|g" "$task" | oc -n "$ns" apply -f -
++oc -n "$ns" create --dry-run=client -f "$task" -o json |
++  python3 -c '
++import json, sys
++task = json.load(sys.stdin)
++for name in ("scan", "publish"):
++    steps = [step for step in task["spec"]["steps"] if step["name"] == name]
++    if len(steps) != 1:
++        raise SystemExit("Expected one OWASP Task step named " + name)
++    steps[0]["image"] = sys.argv[1]
++json.dump(task, sys.stdout)
++' "$image" | oc -n "$ns" apply -f -
++oc -n "$ns" get task garak-owasp-scan -o json |
++  python3 -c '
++import json, sys
++steps = json.load(sys.stdin)["spec"]["steps"]
++for name in ("scan", "publish"):
++    if [s["image"] for s in steps if s["name"] == name] != [sys.argv[1]]:
++        raise SystemExit("Installed OWASP Task image differs for step " + name)
++print("Verified scan and publish image:", sys.argv[1])
++' "$image"
+diff --git a/model_onboarding_pipeline/owasp-scan/runner.py b/model_onboarding_pipeline/owasp-scan/runner.py
+index 0374ed98e2f524ce4e835d86a6611d550e3d45ed..be736496f0a19f976b0659142a5a98da249937e6 100644
+--- a/model_onboarding_pipeline/owasp-scan/runner.py
++++ b/model_onboarding_pipeline/owasp-scan/runner.py
+@@ -175,2 +175,4 @@ def upload(client, bucket, prefix, name, path):
+         require(fingerprint(stored) == expected, "S3 verification failed for " + name)
++    if name == "manifest.json":
++        print(f"Verified OWASP report: s3://{bucket}/{key}", flush=True)
+     return {"key": key, "bytes": expected[0], "sha256": expected[1]}
+@@ -194,2 +196,3 @@ def publish(directory):
+     data = json.loads(summary.read_text())
++    require(data.get("intake_uid") == intake, "OWASP report belongs to another intake.")
+     if data.get("scan_state") == "no_measured_categories":

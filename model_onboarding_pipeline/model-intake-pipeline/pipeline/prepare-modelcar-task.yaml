@@ -208,9 +208,7 @@ spec:
       value: $(params.modelcar-stream)
     script: "#!/bin/sh\nset -eu\ncd /workspace/modelcar-state\n[ \"$(cat source-kind)\" = oci ] || exit 0\nSRC=\"\
       $(cat source-uri-safe)\"\nSRC=\"${SRC#oci://}\"\nSRC=\"${SRC#docker://}\"\ncase \"$SRC\" in *\\?*|*\\#*) echo\
-      \ \"Invalid OCI source reference.\" >&2; exit 1 ;; esac\nSRC_AUTH=\"\"\nif [ -f /var/run/modelops-source-auth/.dockerconfigjson\
-      \ ]; then\n  SRC_AUTH=\"--src-authfile /var/run/modelops-source-auth/.dockerconfigjson\"\nfi\nset -- $SRC_AUTH\n\
-      skopeo inspect \"$@\" --format '{{.Digest}}' \"docker://$SRC\" > source-digest\nSOURCE_DIGEST=\"$(cat source-digest)\"\
+      \ \"Invalid OCI source reference.\" >&2; exit 1 ;; esac\nSOURCE_AUTH_FILE=/var/run/modelops-source-auth/.dockerconfigjson\nINSPECT_AUTH=\"\"\nSRC_AUTH=\"\"\nif [ -f \"$SOURCE_AUTH_FILE\" ]; then\n  INSPECT_AUTH=\"--authfile $SOURCE_AUTH_FILE\"\n  SRC_AUTH=\"--src-authfile $SOURCE_AUTH_FILE\"\nfi\nset -- $INSPECT_AUTH\nskopeo inspect \"$@\" --format '{{.Digest}}' \"docker://$SRC\" > source-digest\nSOURCE_DIGEST=\"$(cat source-digest)\"\
       \ncase \"$SOURCE_DIGEST\" in sha256:*) ;; *) echo \"OCI source did not resolve to a sha256 digest.\" >&2;\
       \ exit 1 ;; esac\nif printf '%s' \"$SRC\" | grep -q '@'; then\n  REQUESTED=\"${SRC##*@}\"\n  [ \"$REQUESTED\"\
       \ = \"$SOURCE_DIGEST\" ] || { echo \"OCI digest reference changed during resolution.\" >&2; exit 1; }\nfi\n\

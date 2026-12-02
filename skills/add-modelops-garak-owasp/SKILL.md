@@ -1,6 +1,6 @@
 ---
 name: add-modelops-garak-owasp
-description: Implement or operate ModelOps OWASP LLM 2025 intake selections, bounded Garak checks, digest-bound control evidence, verified S3 publication, and result viewing. Use for the default-off ten-risk selector, older preset upgrades, report verification, or live OpenShift scans.
+description: Maintain historical ModelOps OWASP LLM 2025 reports and explicit legacy PipelineRun clients, including bounded Garak checks, digest-bound control evidence, verified S3 publication, and historical report viewing. The current intake uses the five-choice Garak benchmark report workflow.
 ---
 
 # Add and maintain the ModelOps OWASP LLM 2025 assessment
@@ -227,7 +227,7 @@ def upload_checked(s3, bucket, key, path):
 
 ## Select the ten risks and supply evidence
 
-Use the ten-risk UI for new requests. It submits the official ordered IDs as a comma-separated `garak-owasp-profiles` value. The root PipelineRun passes that value to the scan Task's `profiles` parameter. The promotion child does not rerun the scan; keep the scan before sandbox teardown and preserve the root request's verified report link through publication and handoff.
+For historical ten-risk UI deployments, the form submitted the official ordered IDs as a comma-separated `garak-owasp-profiles` value, which the root PipelineRun passed to the scan Task's `profiles` parameter. The current intake instead offers five completed EvalHub benchmark reports; use [Garak benchmark reporting](../../model_onboarding_pipeline/garak-benchmarks/README.md) for new requests. The promotion child does not rerun either assessment; preserve the root request's verified report link through publication and handoff.
 
 LLM09 is a narrow factual-reliability signal. It runs two native probe/detector pairs and reports their denominators separately. The other nine selected risks require a trusted observation or attestation; a selected risk with no complete control record remains an evidence gap.
 

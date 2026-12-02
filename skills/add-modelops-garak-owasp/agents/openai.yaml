@@ -1,8 +1,9 @@
 interface:
-  display_name: ModelOps OWASP LLM 2025 workflow
-  short_description: Select risks, verify evidence, and publish OWASP reports.
-  default_prompt: Use $add-modelops-garak-owasp to implement or operate ModelOps
-    OWASP LLM 2025 intake selections, evidence, scans, and reports.
+  display_name: Historical ModelOps OWASP reports
+  short_description: Maintain legacy OWASP assessments and reports.
+  default_prompt: Use $add-modelops-garak-owasp for historical OWASP reports or
+    explicit legacy PipelineRun clients. Use the Garak benchmark reporting skill
+    for current intake requests.
   icon_small: assets/icon.svg
   icon_large: assets/icon.svg
 policy:

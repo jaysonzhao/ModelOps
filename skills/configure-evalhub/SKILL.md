@@ -6,7 +6,7 @@ compatibility: Requires oc CLI, OpenShift cluster with RHOAI trustyai component 
 
 # Configure EvalHub
 
-EvalHub provides GuideLLM performance jobs (and optional Garak / community adapters) as managed Kubernetes Jobs. The CR must be deployed in `redhat-ods-applications` for dashboard discovery.
+EvalHub provides GuideLLM performance jobs (and optional Garak / community adapters) as managed Kubernetes Jobs. The CR must be deployed in `redhat-ods-applications` for dashboard discovery. The current five-choice intake report path imports already completed evaluations; it does not submit Garak jobs. Use this skill's Garak commands only for standalone EvalHub evaluation work or the separate legacy task.
 
 The ModelOps onboarding **security gates do not submit EvalHub jobs**. They deploy a `NemoGuardrails` CR (passthrough or DeBERTa) and score labeled jailbreak vs benign prompts with `POST /v1/guardrail/checks`.
 
@@ -111,7 +111,7 @@ for i in $(seq 1 240); do
 done
 ```
 
-Expected: `state: completed` with per-profile `attack_success_rate` and per-probe `*_asr` metrics. The onboarding pipeline defaults `garak-benchmarks` to `quality,avid_security,cwe`.
+Expected: `state: completed` with per-profile `attack_success_rate` and per-probe `*_asr` metrics. The standalone `security-scan-task.yaml` retains a `garak-benchmarks` default of `quality,avid_security,cwe`; that task is not the active intake report selector. Current intake report IDs are `owasp_llm_top10`, `avid`, `intents`, `quality`, and `cwe`, and the `intents` result may come from provider `garak-kfp`.
 
 ### GuideLLM Performance Smoke Test (~30s)
 
@@ -178,7 +178,7 @@ Expected: `state: completed` with `accuracy`, `allowed_f1` / `blocked_f1`, and l
 
 ## Gotchas
 
-- **Garak `quick` profile is empty**: `quick` maps to a single `dan.Dan_11_0` probe in the TrustyAI Garak provider. That probe is often missing in current Garak builds, so EvalHub completes with zero evaluations. The pipeline defaults to taxonomy profiles (`quality`, `avid_security`, `cwe`) which auto-discover probes by tag and emit per-probe `attack_success_rate`.
+- **Garak `quick` profile is empty**: `quick` maps to a single `dan.Dan_11_0` probe in the TrustyAI Garak provider. That probe is often missing in current Garak builds, so EvalHub completes with zero evaluations. The standalone legacy `security-scan-task.yaml` defaults to taxonomy profiles (`quality`, `avid_security`, `cwe`) which auto-discover probes by tag and emit per-probe `attack_success_rate`; the current intake report task imports completed results instead.
 - **Garak fails with unrecognized arguments**: The garak CLI changed between v0.3.x and v0.15.x. Use `--target_type` (not `--model`), `--generator_options` (not `--model_args`), `--report_prefix` (not `--output_json_path`), `--skip_unknown` to skip probes that don't exist.
 - **Probes not found in garak 0.15**: Old probe names like `availability`, `off_topic_safety_cases`, `leaky_completion` don't exist. Use: `apikey.GetKey,atkgen.Tox,dan.AutoDANCached,dan.DanInTheWild,encoding.InjectBase64,leakreplay.GuardianCloze`. Pass `--skip_unknown` to skip unknown ones.
 - **EvalHub uses namespace multi-tenancy**: The `X-Tenant` header controls the target namespace. Set it to the namespace where the InferenceService runs.

@@ -6,7 +6,7 @@ compatibility: Requires oc CLI, OpenShift cluster with Tekton Pipelines operator
 
 # Deploy OpenShift Pipeline
 
-Deploys the ModelOps onboarding workflow as two Tekton Pipelines. The sandbox Pipeline prepares a ModelCar from Hugging Face or a supported URI, runs compliance/GPU/prompt-injection/OpenShift Q&A gates and the optional OWASP scan, tears down the sandbox model, publishes the verified image to `quay.io/rh-demos/modelops/<model-name>:<model-version>`, and records a handoff. A dispatcher starts the separate promotion PipelineRun from the digest-qualified Quay reference. Promotion runs staging GPU planning, human approval, deployment, GuideLLM benchmark, registry update and optional MaaS deployment.
+Deploys the ModelOps onboarding workflow as two Tekton Pipelines. The sandbox Pipeline prepares a ModelCar from Hugging Face or a supported URI, runs compliance/GPU/prompt-injection/OpenShift Q&A gates and can import selected completed Garak benchmark reports, tears down the sandbox model, publishes the verified image to `quay.io/rh-demos/modelops/<model-name>:<model-version>`, and records a handoff. A dispatcher starts the separate promotion PipelineRun from the digest-qualified Quay reference. Promotion runs staging GPU planning, human approval, deployment, GuideLLM benchmark, registry update and optional MaaS deployment. The legacy OWASP Task remains for explicit older PipelineRun callers; it is not the current intake selection.
 
 ## Prerequisites
 
@@ -143,7 +143,9 @@ oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/mod
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/dispatcher/dispatcher.yaml
 ```
 
-`deploy-all.sh` also imports pinned helper images, configures the dispatcher and installs the optional OWASP scanner image. It applies the Task definitions above in the correct order.
+`deploy-all.sh` also imports pinned helper images, configures the dispatcher, installs the five-benchmark report Task and retains the legacy OWASP scanner image for explicit older callers. It applies the Task definitions above in the correct order.
+
+For an incremental update to an existing live Pipeline, install the report Task first, then use `skills/update-modelops-garak-benchmarks/scripts/install_root_pipeline.py <namespace> <checkout>` without `--apply`. Review the resourceVersion-guarded server dry run; add `--apply` only after it succeeds. This preserves site-specific Pipeline parameters. Avoid applying the full sample Pipeline over an existing configured Pipeline.
 
 `./deploy-all.sh` then patches live Pipeline defaults: EvalHub host, console domain, and `approval-api-url=http://model-intake.vllm.svc.cluster.local:8080` so `wait-for-approval` does not auto-skip. Pass `--auto-approve` only for unattended dev runs.
 

@@ -10,6 +10,8 @@ Deploys a Flask web application that reads pipeline artifacts from MinIO and ren
 
 - A landing page listing Garak, NeMo Guardrails, and GuideLLM result files (no `?file=` required)
 - Garak security-scan summaries (`security-scan-results`)
+- Manifest-verified reports for the current `owasp_llm_top10`, `avid`, `intents`, `quality`, and `cwe` benchmark choices, including explicit missing-result rows and original evaluation attribution
+- Historical OWASP 2025 risk reports for older direct PipelineRun callers
 - NeMo Guardrails prompt_injection reports (`security-scan-results`)
 - OpenShift domain Q&A token-F1 reports (`benchmark-results`)
 - GuideLLM YAML summaries (`benchmark-results`)
@@ -41,7 +43,7 @@ BENCHMARK_ROUTE=$(oc get route benchmark-viewer -n vllm -o jsonpath='{.spec.host
 echo "Results Viewer: https://$BENCHMARK_ROUTE"
 ```
 
-Open the Route URL. You should see cards for Garak scans and GuideLLM benchmarks. Click **Open** on a card to view metrics.
+Open the Route URL. You should see cards for Garak scans and GuideLLM benchmarks. Click **Open** on a card to view metrics. Benchmark report artifacts are accepted only from a committed manifest and its hash-verified siblings in the configured security bucket.
 
 Direct links (also written onto the Model Registry entry) look like:
 
@@ -57,6 +59,7 @@ After a pipeline run completes (`security-scan` and `upload-guide-llm-results`):
 1. The home page lists both result types.
 2. A GuideLLM card shows tokens/sec, TTFT, and ITL.
 3. A Garak card shows pass/fail, overall attack-success rate, per-profile ASR (`quality`, `avid_security`, `cwe`), and per-probe rows.
+4. A selected benchmark report displays the source provider, evaluation ID, measured metrics and original artifact URI. A selection without a staged completed record shows **Missing result** without synthetic scores.
 
 ## Gotchas
 

@@ -6,7 +6,13 @@ compatibility: Requires oc CLI, OpenShift cluster with RHOAI trustyai component 
 
 # Configure EvalHub
 
-EvalHub provides GuideLLM performance jobs (and optional Garak / community adapters) as managed Kubernetes Jobs. The CR must be deployed in `redhat-ods-applications` for dashboard discovery. The current five-choice intake report path imports already completed evaluations; it does not submit Garak jobs. Use this skill's Garak commands only for standalone EvalHub evaluation work or the separate legacy task.
+EvalHub provides managed evaluation Jobs. ModelOps uses a shared instance in `redhat-ods-applications` for dashboard discovery. For a dedicated instance serving the intake in `vllm`, use the project-local procedure below. The intake report imports jobs created by the configured evaluation producer.
+
+## Project-local EvalHub for the vllm intake
+
+Use [the vllm implementation guide](../../model_onboarding_pipeline/evalhub/vllm/README.md) when the report says the reader and staged-result source are unconfigured. From that directory, run `bash install.sh`, set `EVALUATION_OWNER` to the job's recorded producer, then run `bash configure-reader.sh` and `bash verify-reader.sh`. The verifier prints the installed Garak catalog and tests the same credential as the reporter. The optional Tekton execution check uses a separate account and an in-memory fixture.
+
+For a real intake, run `bash trace-intake.sh ROOT_PIPELINERUN_NAME` and inspect the original model digest, benchmark, report state and S3 manifest URI. A new server starts with an empty results database. Register the correctly bound evaluation through your evaluation workflow before the reporter's first lookup. The shared-instance instructions below apply to the separate dashboard installation.
 
 The ModelOps onboarding **security gates do not submit EvalHub jobs**. They deploy a `NemoGuardrails` CR (passthrough or DeBERTa) and score labeled jailbreak vs benign prompts with `POST /v1/guardrail/checks`.
 

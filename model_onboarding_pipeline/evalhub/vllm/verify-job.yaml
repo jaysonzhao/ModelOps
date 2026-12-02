@@ -1,0 +1,117 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: evalhub-reader-check-
+  namespace: vllm
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: reader
+          secret:
+            secretName: modelops-garak-evalhub-reader
+      containers:
+        - name: verify
+          image: registry.access.redhat.com/ubi9/python-311:latest
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 96Mi
+          volumeMounts:
+            - name: reader
+              mountPath: /var/run/modelops-reader
+              readOnly: true
+          command: ["python3", "-B", "-c"]
+          args:
+            - |
+              import http.client
+              import json
+              import re
+              import ssl
+              from pathlib import Path
+              from urllib.parse import urlencode
+
+              def main():
+                  secret = Path("/var/run/modelops-reader")
+                  origin = (secret / "url").read_text()
+                  tenant = (secret / "tenant").read_text()
+                  if origin != "https://evalhub.vllm.svc:8443" or tenant != "vllm":
+                      raise SystemExit("Check the url and tenant in the reader Secret.")
+                  token = (secret / "token").read_text()
+                  owner = (secret / "owner").read_text()
+                  if not all(re.fullmatch(r"[!-~]+", value) for value in (token, owner)):
+                      raise SystemExit("Check the token and owner in the reader Secret.")
+                  context = ssl.create_default_context(cafile=str(secret / "ca.crt"))
+                  headers = {"Authorization": "Bearer " + token, "X-Tenant": tenant, "Accept": "application/json"}
+
+                  def get(path, label):
+                      client = http.client.HTTPSConnection("evalhub.vllm.svc", 8443, context=context, timeout=12)
+                      try:
+                          client.request("GET", "/api/v1/evaluations/" + path, headers=headers)
+                          response = client.getresponse()
+                          if response.status != 200:
+                              hints = {
+                                  401: "Check the service-account token and its expiration.",
+                                  403: "Check the tenant and the service-account RoleBinding.",
+                                  404: "Check the provider or job registration in this instance.",
+                              }
+                              raise SystemExit(f"{label} returned HTTP {response.status}. " +
+                                               hints.get(response.status, "Check EvalHub health and version."))
+                          body = response.read(2 * 1024 * 1024 + 1)
+                          if len(body) > 2 * 1024 * 1024:
+                              raise SystemExit(f"{label} exceeded the report reader response limit.")
+                          document = json.loads(body)
+                          if not isinstance(document, dict) or document.get("errors"):
+                              raise SystemExit(f"{label} returned an invalid or partial result.")
+                          return document
+                      finally:
+                          client.close()
+
+                  provider = get("providers/garak", "Get garak provider")
+                  if provider.get("resource", {}).get("id") != "garak" or not isinstance(provider.get("benchmarks"), list):
+                      raise SystemExit("The provider response has no valid garak catalog.")
+                  available = {item["id"] for item in provider["benchmarks"]}
+                  for name in ("owasp_llm_top10", "avid", "intents", "quality", "cwe"):
+                      print(f"garak/{name}: {'advertised' if name in available else 'absent'}", flush=True)
+
+                  query = urlencode({"owner": owner, "limit": 1, "offset": 0})
+                  page = get("jobs?" + query, "List jobs for the configured owner")
+                  total, items = page.get("total_count"), page.get("items")
+                  if type(total) is not int or total < 0 or not isinstance(items, list) or len(items) != min(total, 1):
+                      raise SystemExit("The jobs response has invalid pagination.")
+                  if not items:
+                      print("Reader connected. No evaluations are visible for the configured owner in vllm.")
+                      return
+                  job_id = items[0]["resource"]["id"]
+                  if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,35}", job_id):
+                      raise SystemExit("The jobs response contains an invalid job ID.")
+                  resource = get("jobs/" + job_id, "Get one evaluation")["resource"]
+                  if (resource.get("id"), resource.get("tenant"), resource.get("owner")) != (job_id, tenant, owner):
+                      raise SystemExit("Job detail does not match the configured tenant and owner.")
+                  print(f"Reader connected. {total} owner-filtered evaluation(s) visible. One detail verified.")
+
+              try:
+                  main()
+              except ssl.SSLCertVerificationError:
+                  raise SystemExit("TLS verification failed. Check the service CA and EvalHub serving certificate.")
+              except (ssl.SSLError, OSError, http.client.HTTPException):
+                  raise SystemExit("Cannot read the Secret or reach EvalHub. Check CA, DNS, Service and network policy.")
+              except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
+                  raise SystemExit("EvalHub returned a response incompatible with the ModelOps reader.")

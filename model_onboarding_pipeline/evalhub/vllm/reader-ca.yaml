@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: modelops-garak-evalhub-service-ca
+  namespace: vllm
+  annotations:
+    service.beta.openshift.io/inject-cabundle: "true"

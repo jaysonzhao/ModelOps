@@ -1,0 +1,10 @@
+apiVersion: tekton.dev/v1
+kind: TaskRun
+metadata:
+  generateName: evalhub-garak-smoke-
+  namespace: modelops-evalhub-clients
+spec:
+  serviceAccountName: evalhub-garak-smoke
+  taskRef:
+    name: evalhub-garak-smoke
+  timeout: 20m

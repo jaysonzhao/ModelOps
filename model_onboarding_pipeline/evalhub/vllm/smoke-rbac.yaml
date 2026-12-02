@@ -1,0 +1,42 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: evalhub-garak-smoke
+  namespace: modelops-evalhub-clients
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: evalhub-smoke-service-ca
+  namespace: modelops-evalhub-clients
+  annotations:
+    service.beta.openshift.io/inject-cabundle: "true"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: modelops-evalhub-garak-smoke
+  namespace: vllm
+rules:
+  - apiGroups: ["trustyai.opendatahub.io"]
+    resources: ["evaluations"]
+    verbs: ["create", "get", "list"]
+  # RHOAI 3.5 checks both on POST even when the request omits experiment.
+  - apiGroups: ["mlflow.kubeflow.org"]
+    resources: ["experiments"]
+    verbs: ["create", "get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: modelops-evalhub-garak-smoke
+  namespace: vllm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: modelops-evalhub-garak-smoke
+subjects:
+  - kind: ServiceAccount
+    namespace: modelops-evalhub-clients
+    name: evalhub-garak-smoke

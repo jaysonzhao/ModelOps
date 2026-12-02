@@ -1,0 +1,165 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: modelops-evalhub-reader-rotator
+  namespace: modelops-evalhub-clients
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: modelops-evalhub-reader-rotator
+  namespace: modelops-evalhub-clients
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["modelops-garak-evalhub-reader"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: modelops-evalhub-reader-rotator
+  namespace: modelops-evalhub-clients
+subjects:
+  - kind: ServiceAccount
+    name: modelops-evalhub-reader-rotator
+    namespace: modelops-evalhub-clients
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: modelops-evalhub-reader-rotator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: modelops-evalhub-reader-rotator
+  namespace: vllm
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["modelops-garak-evalhub-reader"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["modelops-garak-evalhub-service-ca"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: modelops-evalhub-reader-rotator
+  namespace: vllm
+subjects:
+  - kind: ServiceAccount
+    name: modelops-evalhub-reader-rotator
+    namespace: modelops-evalhub-clients
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: modelops-evalhub-reader-rotator
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: modelops-evalhub-reader-refresh
+  namespace: modelops-evalhub-clients
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 150
+      template:
+        spec:
+          automountServiceAccountToken: false
+          serviceAccountName: modelops-evalhub-reader-rotator
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          volumes:
+            - name: api-identity
+              projected:
+                sources:
+                  - serviceAccountToken: {path: token, expirationSeconds: 3600}
+                  - configMap:
+                      name: kube-root-ca.crt
+                      items: [{key: ca.crt, path: api-ca.crt}]
+          containers:
+            - name: refresh
+              image: registry.access.redhat.com/ubi9/python-311:latest
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {memory: 96Mi}
+              volumeMounts:
+                - {name: api-identity, mountPath: /var/run/secrets/modelops, readOnly: true}
+              command: [python3, -B, -c]
+              args:
+                - |
+                  import base64
+                  import datetime
+                  import json
+                  import re
+                  import ssl
+                  import sys
+                  import time
+                  from pathlib import Path
+                  from urllib.error import HTTPError, URLError
+                  from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+
+                  class NoRedirect(HTTPRedirectHandler):
+                      def redirect_request(self, *args):
+                          return None
+
+                  api = 'https://kubernetes.default.svc'
+                  identity = Path('/var/run/secrets/modelops')
+                  client = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(
+                      context=ssl.create_default_context(cafile=str(identity / 'api-ca.crt'))))
+                  reader = 'modelops-garak-evalhub-reader'
+                  secret_path = '/api/v1/namespaces/vllm/secrets/' + reader
+
+                  def request(method, path, body=None, content_type='application/json'):
+                      headers = {'Accept': 'application/json', 'Authorization': 'Bearer ' + (identity / 'token').read_text().strip()}
+                      payload = None
+                      if body is not None:
+                          payload = json.dumps(body).encode()
+                          headers['Content-Type'] = content_type
+                      req = Request(api + path, method=method, headers=headers, data=payload)
+                      with client.open(req, timeout=15) as response:
+                          return json.load(response)
+
+                  def refresh():
+                      secret = request('GET', secret_path)
+                      poll = base64.b64decode(secret['data']['pollTimeoutSeconds'], validate=True).decode('ascii')
+                      if not re.fullmatch(r'[1-9][0-9]{0,3}', poll) or int(poll) > 3600:
+                          sys.exit('Invalid pollTimeoutSeconds on the reader Secret.')
+                      ca = request('GET', '/api/v1/namespaces/vllm/configmaps/modelops-garak-evalhub-service-ca')['data']['service-ca.crt']
+                      ssl.create_default_context(cadata=ca)
+                      path = '/api/v1/namespaces/modelops-evalhub-clients/serviceaccounts/' + reader + '/token'
+                      issued = request('POST', path, {'apiVersion': 'authentication.k8s.io/v1', 'kind': 'TokenRequest',
+                                                      'spec': {'expirationSeconds': 7200}})['status']
+                      expiry = datetime.datetime.fromisoformat(issued['expirationTimestamp'].replace('Z', '+00:00'))
+                      if not issued['token'] or expiry.timestamp() - time.time() < int(poll) + 1200:
+                          sys.exit('Issued token lifetime is shorter than the poll window plus 20 minutes. Check the cluster token cap or reduce POLL_TIMEOUT_SECONDS.')
+                      # A concurrent manual configuration or renewal must be re-read before updating.
+                      patch = {'metadata': {'resourceVersion': secret['metadata']['resourceVersion']},
+                               'data': {'token': base64.b64encode(issued['token'].encode()).decode(),
+                                        'ca.crt': base64.b64encode(ca.encode()).decode()}}
+                      request('PATCH', secret_path + '?fieldManager=modelops-evalhub-reader', patch, 'application/merge-patch+json')
+                      print('Refreshed reader token and service CA. Token expires', expiry.isoformat(timespec='seconds'))
+
+                  try:
+                      refresh()
+                  except HTTPError as err:
+                      sys.exit(f'Kubernetes API returned HTTP {err.code}. Check named resource permissions or concurrent changes.')
+                  except (KeyError, ValueError, TypeError, OSError, URLError) as err:
+                      sys.exit(f'Refresh failed ({type(err).__name__}). Check the reader Secret, injected CA and API connectivity.')

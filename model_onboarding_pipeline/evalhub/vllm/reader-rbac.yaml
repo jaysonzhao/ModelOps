@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  namespace: modelops-evalhub-clients
+  name: modelops-garak-evalhub-reader
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: vllm
+  name: modelops-garak-evalhub-reader
+rules:
+  - apiGroups: ["trustyai.opendatahub.io"]
+    resources: ["evaluations", "providers"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: vllm
+  name: modelops-garak-evalhub-reader
+subjects:
+  - kind: ServiceAccount
+    namespace: modelops-evalhub-clients
+    name: modelops-garak-evalhub-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: modelops-garak-evalhub-reader

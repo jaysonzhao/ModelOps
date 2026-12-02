@@ -1,0 +1,24 @@
+apiVersion: trustyai.opendatahub.io/v1
+kind: EvalHub
+metadata:
+  name: evalhub
+  namespace: vllm
+  labels:
+    app.kubernetes.io/managed-by: modelops-vllm-evalhub
+spec:
+  tenancy: single
+  replicas: 1
+  database:
+    type: postgresql
+    secret: modelops-evalhub-db
+    maxOpenConns: 25
+    maxIdleConns: 5
+  providers:
+    - lm-evaluation-harness
+    - garak
+    - guidellm
+  collections:
+    - safety-and-fairness-v1
+  env:
+    - name: MLFLOW_TRACKING_URI
+      value: https://mlflow.redhat-ods-applications.svc.cluster.local:8443/mlflow

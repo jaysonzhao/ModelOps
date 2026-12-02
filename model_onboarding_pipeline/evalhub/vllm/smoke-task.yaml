@@ -1,0 +1,128 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: evalhub-garak-smoke
+  namespace: modelops-evalhub-clients
+spec:
+  description: Run one in-memory Garak fixture in EvalHub and verify the adapter returned its result.
+  results:
+    - name: evaluation-id
+      description: EvalHub job ID for this infrastructure check.
+    - name: verified-probe
+      description: The fixture probe whose result EvalHub returned.
+  volumes:
+    - name: auth
+      projected:
+        sources:
+          - serviceAccountToken:
+              expirationSeconds: 3600
+              path: token
+          - configMap:
+              name: evalhub-smoke-service-ca
+              items:
+                - key: service-ca.crt
+                  path: ca.crt
+  steps:
+    - name: submit-and-check
+      image: registry.access.redhat.com/ubi9/python-311:latest
+      env:
+        - name: TASKRUN_UID
+          value: $(context.taskRun.uid)
+        - name: JOB_ID_RESULT
+          value: $(results.evaluation-id.path)
+        - name: PROBE_RESULT
+          value: $(results.verified-probe.path)
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      volumeMounts:
+        - name: auth
+          mountPath: /var/run/modelops-smoke
+          readOnly: true
+      command: ["python3", "-B", "-u", "-c"]
+      args:
+        - |
+          import http.client
+          import json
+          import os
+          import ssl
+          import time
+          import uuid
+          from pathlib import Path
+          from urllib.parse import urlencode
+
+          auth = Path("/var/run/modelops-smoke")
+          trust = ssl.create_default_context(cafile=str(auth / "ca.crt"))
+          base = "/api/v1/evaluations/jobs"
+          tag = "fixture-" + str(uuid.UUID(os.environ["TASKRUN_UID"]))
+          owner = "system:serviceaccount:modelops-evalhub-clients:evalhub-garak-smoke"
+          benchmark = {"id": "quick", "provider_id": "garak", "parameters": {
+              "model_type": "test.Single", "probes": "test.Blank", "detectors": "always.Pass",
+              "extended_detectors": False, "generations": 1, "parallel_attempts": 1, "timeout_seconds": 120,
+          }}
+          body = {"name": "Garak in-memory infrastructure check", "tags": [tag],
+                  "model": {"name": "modelops-selftest", "url": "https://modelops-selftest.invalid/v1"},
+                  "benchmarks": [benchmark]}
+
+          def request(method, path, data=None):
+              connection = http.client.HTTPSConnection("evalhub.vllm.svc", 8443, context=trust, timeout=20)
+              headers = {"Authorization": "Bearer " + (auth / "token").read_text().strip(),
+                         "X-Tenant": "vllm", "Accept": "application/json"}
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              try:
+                  connection.request(method, path, json.dumps(data) if data is not None else None, headers)
+                  response = connection.getresponse()
+                  if response.status != (202 if method == "POST" else 200):
+                      raise SystemExit(f"EvalHub {method} returned HTTP {response.status}. Check the service, token and vllm Role.")
+                  raw = response.read(2_000_001)
+                  if len(raw) > 2_000_000:
+                      raise SystemExit("EvalHub returned an oversized document.")
+                  return json.loads(raw)
+              finally:
+                  connection.close()
+
+          def main():
+              response = request("GET", base + "?" + urlencode({"tags": tag, "owner": owner, "limit": 2}))
+              items = response.get("items") or []
+              count = response.get("total_count")
+              if not isinstance(items, list) or type(count) is not int or count != len(items) or count > 1:
+                  raise SystemExit("Could not identify this TaskRun's fixture job uniquely.")
+              # Never retry POST blindly after a lost response. A retry of this TaskRun looks up its tag first.
+              submitted = items[0] if items else request("POST", base, body)
+              job_id = str(uuid.UUID(submitted["resource"]["id"]))
+              print("EvalHub fixture job " + job_id)
+              Path(os.environ["JOB_ID_RESULT"]).write_text(job_id)
+              deadline = time.monotonic() + 900
+              last_state = None
+              while time.monotonic() < deadline:
+                  job = request("GET", base + "/" + job_id)
+                  identity = job["resource"]
+                  if (identity.get("id") != job_id or identity.get("owner") != owner or
+                          identity.get("tenant") != "vllm" or tag not in job.get("tags", []) or
+                          job.get("benchmarks") != [benchmark]):
+                      raise SystemExit("Job provenance or fixture parameters did not match.")
+                  state = job["status"]["state"]
+                  if state != last_state:
+                      print("Fixture state " + str(state))
+                      last_state = state
+                  if state == "completed":
+                      rows = job.get("results", {}).get("benchmarks") or []
+                      if len(rows) != 1 or rows[0].get("id") != "quick" or rows[0].get("provider_id") != "garak":
+                          raise SystemExit("Missing Garak fixture result.")
+                      metrics = rows[0].get("metrics") or {}
+                      if type(metrics.get("test.Blank_asr")) not in (float, int) or metrics["test.Blank_asr"] != 0:
+                          raise SystemExit("Missing or unexpected result for test.Blank with always.Pass.")
+                      Path(os.environ["PROBE_RESULT"]).write_text("test.Blank")
+                      print("Garak fixture verified. This result is for infrastructure diagnostics only.")
+                      return
+                  if state not in ("pending", "running"):
+                      raise SystemExit("Fixture did not complete. Inspect the job ID in EvalHub.")
+                  time.sleep(8)
+              raise SystemExit("Timed out waiting for the fixture. Its EvalHub job ID is in the log.")
+
+          main()

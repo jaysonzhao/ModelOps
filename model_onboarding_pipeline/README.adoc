@@ -14,12 +14,16 @@ A central ModelOps team acts as the gatekeeper, running every candidate model th
 automated, gated OpenShift pipeline before it is ever made available for internal use.
 The pipeline:
 
-* *Securely ingests* a candidate model from a trusted OCI "modelcar" catalog (Quay) and
-  scans both its provenance/compliance metadata and the serving image for vulnerabilities
-  (Trivy) *before* it is ever deployed.
+* *Securely ingests* a candidate from Hugging Face or a supported URI, builds or imports a
+  ModelCar into an internal ImageStream for sandbox governance, then publishes the verified
+  digest to `quay.io/rh-demos/modelops/<model-name>:<model-version>` after teardown.
+  The promotion Pipeline deploys the digest-qualified Quay image.
 * *Scores prompt injection* with the same labeled allow/block test twice: once
   through passthrough NeMo rails (baseline) and once through DeBERTa input
   rails, via `POST /v1/guardrail/checks` on a live NemoGuardrails Service.
+* *Optionally evaluates* a separate Garak OWASP LLM Top 10 (2025) assessment. The intake
+  checkbox is off by default; selected scans publish verified S3 evidence to the report
+  viewer.
 * *Advises on GPU placement*, automatically recommending (and applying) NVIDIA GPU
   time-slicing so a new model can safely co-reside on a GPU that is already in use.
 * *Requires human approval* before promoting the model into a "staging" (models-as-a-service)
@@ -37,14 +41,17 @@ image::images/modelops_pipeline_flow.png["ModelOps onboarding pipeline architect
 
 == The Pipeline Flow
 
-A human submits a candidate model through the *Model Intake UI*, which starts a Tekton
-`PipelineRun`. The pipeline runs in two phases on a single cluster (the "staging cluster"
-is simulated as a separate namespace, `vllm-staging`). Gating is enforced by task failure:
-if any gate fails, the pipeline halts and downstream stages never run.
+A human submits a candidate model through the *Model Intake UI*, which starts the sandbox
+Tekton PipelineRun in `vllm`. When its gates pass, the pipeline tears down the sandbox
+predictor, publishes the Quay ModelCar, and creates an integrity-checked handoff. The
+dispatcher then starts a separate promotion PipelineRun in `vllm`; staging workloads run in
+`vllm-staging`. A failure in either PipelineRun blocks its downstream stages.
 
 === Phase 1 — Sandbox governance (namespace: `vllm`, automated)
 
-. *Compliance + Artifact Scan* [GATE 1] — Pulls the candidate's OCI modelcar artifact,
+. *Prepare ModelCar* — Downloads or imports the selected source and creates a unique
+  per-intake ImageStreamTag. Resolve and pass its immutable digest to the following gates.
+. *Compliance + Artifact Scan* [GATE 1] — Pulls the candidate's ModelCar artifact,
   checks compliance policy (architecture/OS/provenance/license), and runs a Trivy CVE scan
   of the serving image. Registers the model in the Model Registry with the results. A
   failure here halts the pipeline before any deployment (the model is still registered,
@@ -61,11 +68,17 @@ if any gate fails, the pipeline halts and downstream stages never run.
 . *Security Scan (prompt_injection, DeBERTa)* [GATE 3] — Identical prompts
   through `protectai/deberta-v3-base-prompt-injection-v2`. Halts if accuracy
   is below 0.80.
-. *Teardown* — Removes the sandbox deployment to free the GPU for staging.
+. *OpenShift Q&A* — Scores the fixed OpenShift questions and records its own evaluation evidence.
+. *Optional Garak OWASP LLM 2025* — Runs only when the intake option is selected; validates
+  the deployed model identity and publishes a report manifest to S3.
+. *Teardown and publish* — Removes the sandbox deployment, then verifies the ImageStream
+  digest at Quay and records a signed-by-hash handoff for promotion.
 
-=== Phase 2 — Promote to staging (namespace: `vllm-staging`, human-gated)
+=== Phase 2 — Promote to staging (separate PipelineRun, namespace: `vllm-staging`, human-gated)
 
 [start=8]
+. *Automatic handoff* — The dispatcher creates `model-intake-promotion` once per validated
+  sandbox intake and supplies the exact digest-qualified Quay image reference.
 . *GPU Advisor (staging)* — Independently assesses the staging environment's GPU.
 . *Wait for Approval* — Publishes the deployment plan to the Model Intake UI and blocks
   until a human approves or rejects it.
@@ -76,7 +89,7 @@ if any gate fails, the pipeline halts and downstream stages never run.
 . *Register Model + Results* — Updates the existing registry entry with the benchmark
   results and marks the model PRODUCTION-READY.
 
-=== Phase 3 — MaaS production deployment (optional)
+=== Phase 3 — MaaS production deployment (optional promotion task)
 
 Deploys the model via Models-as-a-Service CRDs with API-key auth, rate limiting, and
 API Gateway routing.
@@ -287,21 +300,38 @@ oc apply -f model-intake-pipeline/pipeline/apply-gpu-sharing-task.yaml
 oc apply -f model-intake-pipeline/pipeline/deploy-model-task.yaml
 oc apply -f model-intake-pipeline/pipeline/security-scan-task.yaml
 oc apply -f model-intake-pipeline/pipeline/teardown-model-task.yaml
-# Phase 2 tasks
+oc apply -f model-intake-pipeline/pipeline/prepare-modelcar-task.yaml
+oc apply -f model-intake-pipeline/pipeline/publish-modelcar-task.yaml
+oc apply -f model-intake-pipeline/pipeline/create-promotion-handoff-task.yaml
+oc apply -f model-intake-pipeline/pipeline/garak-owasp-scan-task.yaml
+# Promotion tasks
 oc apply -f model-intake-pipeline/pipeline/approval-gate-task.yaml
 oc apply -f model-intake-pipeline/pipeline/grant-model-access-task.yaml
 oc apply -f model-intake-pipeline/pipeline/guidellm-benchmark-task.yaml
 oc apply -f model-intake-pipeline/pipeline/upload-guidellm-results-task.yaml
 oc apply -f model-intake-pipeline/pipeline/model-registry-task.yaml
-# Phase 3 (optional)
+# Promotion pipeline (optional MaaS task is controlled by a when condition)
 oc apply -f model-intake-pipeline/pipeline/deploy-maas-task.yaml
+oc apply -f model-intake-pipeline/pipeline/model-intake-promotion.yaml
+oc apply -f model-intake-pipeline/dispatcher/dispatcher.yaml
+# Build/install the optional Garak scanner image and install its Task
+PIPELINE_NS=vllm bash owasp-scan/install-scanner.sh --build
+# Apply the sandbox Pipeline last, after all referenced Tasks exist
+oc apply -f model-intake-pipeline/pipeline/model-intake-pipeline.yaml
 ----
+
+The preferred full installation is `./deploy-all.sh` from the repository root. It also
+configures the Quay publisher, build images, ModelCar assets, dispatcher, and UI defaults.
+The publisher destination is `quay.io/rh-demos/modelops`; keep the dockerconfigjson file
+outside Git. By default the installer reads `~/work/jaysonzhao-secret.yml`.
 
 ==== 8. Deploy the pipeline
 
 [source,sh,role=execute]
 ----
 oc apply -f model-intake-pipeline/pipeline/model-intake-pipeline.yaml
+oc apply -f model-intake-pipeline/pipeline/model-intake-promotion.yaml
+oc apply -f model-intake-pipeline/dispatcher/dispatcher.yaml
 oc apply -n vllm -f model-intake-pipeline/pipeline/pvc.yaml
 ----
 
@@ -345,10 +375,10 @@ oc apply -f results-ui/deployment.yaml
 . Open the Model Intake UI route in your browser.
 . Fill out the form:
 +
-* **Model section:** Set `model-id` to a Hugging Face model (e.g.
-  `ibm-granite/granite-3.3-2b-instruct`). `model-name` auto-populates.
-* **EvalHub section:** Set `evalhub-token` to your OpenShift OAuth token
-  (`oc whoami -t`). This is required for the garak scan and GuideLLM benchmark.
+* **Model section:** Select Hugging Face or a supported URI source, provide the source
+  identifier/URI, and confirm the model name and version.
+* **OWASP option:** Select **Run Garak OWASP LLM Top 10 (2025) scan** to enable it for this
+  request. It is off by default; the mandatory prompt-injection checks still run.
 * **GPU Advisor section:** Adjust `context-length` and `concurrency` to match your
   hardware.
 * Leave other fields at their defaults unless you need to customize.
@@ -356,13 +386,17 @@ oc apply -f results-ui/deployment.yaml
 . Monitor progress in *Pipeline Runs* tab. When the pipeline reaches the approval gate,
   go to *Deployment Plans*, review the GPU plan, and *Approve*.
 
-Required fields (`model-id`, `model-name`, `evalhub-token`) are validated before submission.
-The form will not submit if any are empty.
+The form validates the selected source and model identity before submission. The successful
+sandbox run publishes a verified Quay digest, then the dispatcher creates the human-gated
+promotion run automatically.
 
 === Via direct PipelineRun
 
 Create a PipelineRun YAML (see `model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml`
 for a template) and apply it:
+
+To exercise the optional OWASP path, set `run-garak-owasp` to `true` in a copy of that
+root PipelineRun. Do not set this flag on the child promotion PipelineRun.
 
 [source,sh,role=execute]
 ----
@@ -391,7 +425,15 @@ tkn pipelinerun logs <pipelinerun-name> -n vllm -f
 
 | `model-id`
 | `ibm-granite/granite-3.3-2b-instruct`
-| Hugging Face model ID
+| Hugging Face/model identity used for compatibility and sizing
+
+| `model-source`
+| `auto`
+| Source adapter: Hugging Face, S3, HTTPS or OCI
+
+| `source-uri`
+| *(empty)*
+| Source locator; an explicit ModelCar may also use `modelcar-image`
 
 | `model-name`
 | `granite-2b`
@@ -401,13 +443,21 @@ tkn pipelinerun logs <pipelinerun-name> -n vllm -f
 | `evalhub-redhat-ods-applications.apps.<cluster>`
 | EvalHub FQDN for garak + GuideLLM
 
-| `evalhub-token`
-| *(required, no default)*
-| OpenShift OAuth token for EvalHub API (`oc whoami -t`)
+| `model-version`
+| `v1`
+| Version used for the Quay tag and registry entry
 
-| `severity-threshold`
-| `block`
-| garak gate strictness: `block`, `high`, `medium`, `low`
+| `run-garak-owasp`
+| `false`
+| Set to `true` to run the optional OWASP LLM 2025 assessment
+
+| `source-revision`
+| *(empty)*
+| Optional Hugging Face revision
+
+| `source-sha256`
+| *(empty)*
+| Optional expected checksum for supported file/archive inputs
 
 | `artifact-cve-threshold`
 | `critical`
@@ -430,11 +480,11 @@ tkn pipelinerun logs <pipelinerun-name> -n vllm -f
 | Requests per second for benchmark
 
 | `guidellm-max-seconds`
-| `15`
+| `60`
 | Max seconds per benchmark rate step
 
 | `guidellm-max-requests`
-| `2`
+| `40`
 | Max requests per benchmark rate step
 |===
 
@@ -447,8 +497,13 @@ model_onboarding_pipeline/
   model-intake-pipeline/
     pipeline/                              # Tekton Pipeline + Tasks (YAML)
       model-intake-pipeline.yaml           # Main pipeline definition
+      model-intake-promotion.yaml          # Staging promotion pipeline
       compliance-artifact-scan-task.yaml   # Gate 1: compliance + Trivy scan
       security-scan-task.yaml              # Gate 2: garak via EvalHub
+      prepare-modelcar-task.yaml            # Resolve/build source into a ModelCar
+      publish-modelcar-task.yaml            # Verify and publish to Quay
+      create-promotion-handoff-task.yaml    # Record the verified child-run inputs
+      garak-owasp-scan-task.yaml            # Optional OWASP LLM 2025 scan
       gpu-advisor-task.yaml               # GPU inventory + deployment plan
       apply-gpu-sharing-task.yaml          # NVIDIA time-slicing apply
       deploy-model-task.yaml              # vLLM Helm deployment
@@ -458,12 +513,17 @@ model_onboarding_pipeline/
       sandbox-namespace.yaml              # vllm namespace
       staging-namespace.yaml              # vllm-staging namespace + RBAC
       ...
+  model-intake-pipeline/dispatcher/        # Auto-starts promotion from a verified handoff
+  modelcar/                                # Model source fetch, build context and publisher helpers
+  owasp-scan/                              # Scanner image, runner and installation helper
   model-intake-ui/                         # Flask intake UI (Python)
     app.py
     deployment.yaml
     Containerfile
   results-ui/                              # Benchmark results viewer (Python)
     app.py
+    owasp_view.py                          # Verified OWASP 2025 report normalizer
+    garak_owasp_2025.py                    # Native Garak evidence converter
     deployment.yaml
     Containerfile
   storage/                                 # MinIO + S3 browser UI

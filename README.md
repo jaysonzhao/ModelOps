@@ -1,21 +1,30 @@
 # ModelOps
 
-End-to-end LLM onboarding on OpenShift.
+End-to-end LLM onboarding on OpenShift AI. The public intake entry point starts a sandbox run; after verified Quay publication, a dispatcher starts a separate promotion run using the published digest.
 
-Sandbox: compliance scan → GPU plan → deploy → prompt_injection
-(passthrough) → prompt_injection (DeBERTa) → OpenShift Q&A → teardown →
-approval → staging deploy → GuideLLM benchmark → registry → optional MaaS.
+## Pipeline flow
+
+1. **Sandbox (`model-intake-pipeline`, namespace `vllm`)** — Fetch the selected Hugging Face or supported URI source into a per-run ModelCar ImageStreamTag, scan compliance and the serving image, assess GPU placement, deploy and run the shared prompt-injection test with and without NeMo Guardrails, optionally run the OWASP LLM 2025 Garak assessment, then tear down the sandbox model.
+2. **Publish and hand off** — Publish `quay.io/rh-demos/modelops/<model-name>:<model-version>` and a digest tag, verify the manifest digest, and write an integrity-checked promotion handoff. The ImageStream is an internal build/governance input; publication targets Quay.
+3. **Promotion (`model-intake-promotion`, namespace `vllm`)** — The dispatcher automatically creates a child PipelineRun using the digest-qualified Quay reference and the original request parameters. The run performs GPU planning, human approval, staging deployment, GuideLLM benchmarking, registry update, and optional MaaS deployment.
+
+The intake UI includes a **Garak OWASP LLM Top 10 (2025)** opt-in checkbox. It is off by default. When selected, the sandbox run publishes a verified report to S3, links it from the request detail page, and exposes it in the results viewer.
+
+## Deploy
+
+Run from a host logged in to the target OpenShift cluster:
 
 ```bash
-# Logged in with oc, cluster-admin recommended:
 ./deploy-all.sh
-./deploy-all.sh --skip-maas          # omit Models-as-a-Service
+# Optional:
+./deploy-all.sh --skip-maas
 ./deploy-all.sh --skip-maas --skip-build
 ```
 
-Both security gates use the same labeled jailbreak vs benign set scored
-through `POST /v1/guardrail/checks` on a live NemoGuardrails Service.
+The installer reads the Quay `dockerconfigjson` from `~/work/jaysonzhao-secret.yml` by default. Set `MODELOPS_EXPORT_SECRET_FILE` to use another protected local file. The installer applies the secret as `jaysonzhao-pull-secret`; the publishing destination is configured as `quay.io/rh-demos/modelops`. Keep credential files outside the repository.
 
-- `security-scan` — passthrough rails, min-accuracy 0 (baseline)
-- `security-scan-guardrail` — DeBERTa rails, min-accuracy 0.80
-- `openshift-qa-eval` — five static Red Hat OpenShift Q&A items, token F1 (edd-demo BYOP)
+For an OWASP-enabled request, select the checkbox in the intake form or set `run-garak-owasp: 'true'` on the root PipelineRun. The scan uses the deployed scanner image and writes its summary, HTML report, and manifest to the configured security results bucket.
+
+## Implementation skills
+
+See [skills/README.md](skills/README.md) for the feature skills and deployment skills. The three feature skills cover ModelCar build and publication, the sandbox/promotion split, and the optional OWASP assessment.

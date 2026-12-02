@@ -1,0 +1,276 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: create-promotion-handoff
+spec:
+  description: Creates an immutable, checksummed ConfigMap containing resolved non-secret promotion parameters and
+    the verified published ModelCar digest.
+  params:
+  - name: intake-uid
+    type: string
+  - name: model-name
+    type: string
+  - name: model-version
+    type: string
+  - name: published-modelcar-ref
+    type: string
+  - name: published-modelcar-digest
+    type: string
+  - name: workspace-claim-name
+    type: string
+  - name: promotion-params-json
+    type: string
+  - name: param-access-role
+    type: string
+  - name: param-advisor-endpoint
+    type: string
+  - name: param-advisor-secret-name
+    type: string
+  - name: param-advisor-timeout-seconds
+    type: string
+  - name: param-allow-mig
+    type: string
+  - name: param-allow-time-slicing
+    type: string
+  - name: param-approval-api-url
+    type: string
+  - name: param-approval-poll-interval-seconds
+    type: string
+  - name: param-approval-timeout-seconds
+    type: string
+  - name: param-authorized-viewers
+    type: string
+  - name: param-chart-url
+    type: string
+  - name: param-chart-version
+    type: string
+  - name: param-clusterpolicy-name
+    type: string
+  - name: param-concurrency
+    type: string
+  - name: param-context-length
+    type: string
+  - name: param-custom-data
+    type: string
+  - name: param-deploy-maas
+    type: string
+  - name: param-evalhub-token-secret-name
+    type: string
+  - name: param-evalhub-url
+    type: string
+  - name: param-gpu-count-override
+    type: string
+  - name: param-gpu-isolation-policy
+    type: string
+  - name: param-gpu-operator-namespace
+    type: string
+  - name: param-guidellm-max-requests
+    type: string
+  - name: param-guidellm-max-seconds
+    type: string
+  - name: param-guidellm-output-tokens
+    type: string
+  - name: param-guidellm-poll-timeout-seconds
+    type: string
+  - name: param-guidellm-profile
+    type: string
+  - name: param-guidellm-prompt-tokens
+    type: string
+  - name: param-guidellm-rate
+    type: string
+  - name: param-hardware-profile-name
+    type: string
+  - name: param-hardware-profile-namespace
+    type: string
+  - name: param-maas-authorized-group
+    type: string
+  - name: param-maas-gpu-count
+    type: string
+  - name: param-maas-policy-ns
+    type: string
+  - name: param-maas-runtime-image
+    type: string
+  - name: param-maas-serving-ns
+    type: string
+  - name: param-max-time-slices
+    type: string
+  - name: param-model-id
+    type: string
+  - name: param-model-name
+    type: string
+  - name: param-model-reg-author
+    type: string
+  - name: param-model-version
+    type: string
+  - name: param-mr-port
+    type: string
+  - name: param-mr-server
+    type: string
+  - name: param-openshift-console-domain
+    type: string
+  - name: param-requested-by
+    type: string
+  - name: param-result-s3-secret-name
+    type: string
+  - name: param-s3-api-endpoint
+    type: string
+  - name: param-serving-runtime-image
+    type: string
+  - name: param-staging-namespace
+    type: string
+  - name: param-time-slicing-configmap
+    type: string
+  - name: param-values-content-secret-name
+    type: string
+  - name: pipeline-namespace
+    type: string
+  workspaces:
+  - name: shared-workspace
+  results:
+  - name: handoff-name
+    type: string
+  - name: handoff-sha256
+    type: string
+  steps:
+  - name: create-handoff
+    image: registry.access.redhat.com/ubi9/python-311
+    env:
+    - name: INTAKE_UID
+      value: $(params.intake-uid)
+    - name: MODEL_NAME
+      value: $(params.model-name)
+    - name: MODEL_VERSION
+      value: $(params.model-version)
+    - name: PUBLISHED_REF
+      value: $(params.published-modelcar-ref)
+    - name: PUBLISHED_DIGEST
+      value: $(params.published-modelcar-digest)
+    - name: WORKSPACE_CLAIM_NAME
+      value: $(params.workspace-claim-name)
+    - name: PROMOTION_PARAM_NAMES
+      value: $(params.promotion-params-json)
+    - name: PIPELINE_NAMESPACE
+      value: $(params.pipeline-namespace)
+    - name: SHARED_WORKSPACE
+      value: $(workspaces.shared-workspace.path)
+    - name: HANDOFF_NAME_RESULT
+      value: $(results.handoff-name.path)
+    - name: HANDOFF_HASH_RESULT
+      value: $(results.handoff-sha256.path)
+    - name: PROMO_ACCESS_ROLE
+      value: $(params.param-access-role)
+    - name: PROMO_ADVISOR_ENDPOINT
+      value: $(params.param-advisor-endpoint)
+    - name: PROMO_ADVISOR_SECRET_NAME
+      value: $(params.param-advisor-secret-name)
+    - name: PROMO_ADVISOR_TIMEOUT_SECONDS
+      value: $(params.param-advisor-timeout-seconds)
+    - name: PROMO_ALLOW_MIG
+      value: $(params.param-allow-mig)
+    - name: PROMO_ALLOW_TIME_SLICING
+      value: $(params.param-allow-time-slicing)
+    - name: PROMO_APPROVAL_API_URL
+      value: $(params.param-approval-api-url)
+    - name: PROMO_APPROVAL_POLL_INTERVAL_SECONDS
+      value: $(params.param-approval-poll-interval-seconds)
+    - name: PROMO_APPROVAL_TIMEOUT_SECONDS
+      value: $(params.param-approval-timeout-seconds)
+    - name: PROMO_AUTHORIZED_VIEWERS
+      value: $(params.param-authorized-viewers)
+    - name: PROMO_CHART_URL
+      value: $(params.param-chart-url)
+    - name: PROMO_CHART_VERSION
+      value: $(params.param-chart-version)
+    - name: PROMO_CLUSTERPOLICY_NAME
+      value: $(params.param-clusterpolicy-name)
+    - name: PROMO_CONCURRENCY
+      value: $(params.param-concurrency)
+    - name: PROMO_CONTEXT_LENGTH
+      value: $(params.param-context-length)
+    - name: PROMO_CUSTOM_DATA
+      value: $(params.param-custom-data)
+    - name: PROMO_DEPLOY_MAAS
+      value: $(params.param-deploy-maas)
+    - name: PROMO_EVALHUB_TOKEN_SECRET_NAME
+      value: $(params.param-evalhub-token-secret-name)
+    - name: PROMO_EVALHUB_URL
+      value: $(params.param-evalhub-url)
+    - name: PROMO_GPU_COUNT_OVERRIDE
+      value: $(params.param-gpu-count-override)
+    - name: PROMO_GPU_ISOLATION_POLICY
+      value: $(params.param-gpu-isolation-policy)
+    - name: PROMO_GPU_OPERATOR_NAMESPACE
+      value: $(params.param-gpu-operator-namespace)
+    - name: PROMO_GUIDELLM_MAX_REQUESTS
+      value: $(params.param-guidellm-max-requests)
+    - name: PROMO_GUIDELLM_MAX_SECONDS
+      value: $(params.param-guidellm-max-seconds)
+    - name: PROMO_GUIDELLM_OUTPUT_TOKENS
+      value: $(params.param-guidellm-output-tokens)
+    - name: PROMO_GUIDELLM_POLL_TIMEOUT_SECONDS
+      value: $(params.param-guidellm-poll-timeout-seconds)
+    - name: PROMO_GUIDELLM_PROFILE
+      value: $(params.param-guidellm-profile)
+    - name: PROMO_GUIDELLM_PROMPT_TOKENS
+      value: $(params.param-guidellm-prompt-tokens)
+    - name: PROMO_GUIDELLM_RATE
+      value: $(params.param-guidellm-rate)
+    - name: PROMO_HARDWARE_PROFILE_NAME
+      value: $(params.param-hardware-profile-name)
+    - name: PROMO_HARDWARE_PROFILE_NAMESPACE
+      value: $(params.param-hardware-profile-namespace)
+    - name: PROMO_MAAS_AUTHORIZED_GROUP
+      value: $(params.param-maas-authorized-group)
+    - name: PROMO_MAAS_GPU_COUNT
+      value: $(params.param-maas-gpu-count)
+    - name: PROMO_MAAS_POLICY_NS
+      value: $(params.param-maas-policy-ns)
+    - name: PROMO_MAAS_RUNTIME_IMAGE
+      value: $(params.param-maas-runtime-image)
+    - name: PROMO_MAAS_SERVING_NS
+      value: $(params.param-maas-serving-ns)
+    - name: PROMO_MAX_TIME_SLICES
+      value: $(params.param-max-time-slices)
+    - name: PROMO_MODEL_ID
+      value: $(params.param-model-id)
+    - name: PROMO_MODEL_NAME
+      value: $(params.param-model-name)
+    - name: PROMO_MODEL_REG_AUTHOR
+      value: $(params.param-model-reg-author)
+    - name: PROMO_MODEL_VERSION
+      value: $(params.param-model-version)
+    - name: PROMO_MR_PORT
+      value: $(params.param-mr-port)
+    - name: PROMO_MR_SERVER
+      value: $(params.param-mr-server)
+    - name: PROMO_OPENSHIFT_CONSOLE_DOMAIN
+      value: $(params.param-openshift-console-domain)
+    - name: PROMO_REQUESTED_BY
+      value: $(params.param-requested-by)
+    - name: PROMO_RESULT_S3_SECRET_NAME
+      value: $(params.param-result-s3-secret-name)
+    - name: PROMO_S3_API_ENDPOINT
+      value: $(params.param-s3-api-endpoint)
+    - name: PROMO_SERVING_RUNTIME_IMAGE
+      value: $(params.param-serving-runtime-image)
+    - name: PROMO_STAGING_NAMESPACE
+      value: $(params.param-staging-namespace)
+    - name: PROMO_TIME_SLICING_CONFIGMAP
+      value: $(params.param-time-slicing-configmap)
+    - name: PROMO_VALUES_CONTENT_SECRET_NAME
+      value: $(params.param-values-content-secret-name)
+    volumeMounts:
+    - name: modelcar-build-files
+      mountPath: /opt/modelcar-build-files
+      readOnly: true
+    script: '#!/bin/sh
+
+      set -eu
+
+      python3 /opt/modelcar-build-files/handoff.py
+
+      '
+  volumes:
+  - name: modelcar-build-files
+    configMap:
+      name: modelcar-build-files

@@ -2,6 +2,7 @@ import hashlib
 import logging
 import re
 import time
+from urllib.parse import urlsplit
 
 from flask import Blueprint, render_template, request, redirect, url_for
 
@@ -10,8 +11,6 @@ from app.config import (
     LIFECYCLE_PROFILE,
     DEFAULT_ADVISOR_ENDPOINT,
     SELF_INTERNAL_URL,
-    DEFAULT_S3_ACCESS_KEY,
-    DEFAULT_S3_SECRET_KEY,
 )
 from app.kubernetes.model_requests import create_pipeline_run, resolve_evalhub_host
 
@@ -24,7 +23,13 @@ def _base_form_defaults():
     return {
         "model-source": "huggingface",
         "model-id": "ibm-granite/granite-3.3-2b-instruct",
-        "model-tokenizer": "ibm-granite/granite-3.3-2b-instruct",
+        "model-tokenizer": "",
+        "source-revision": "",
+        "source-sha256": "",
+        "source-host-allowlist": "huggingface.co,cdn-lfs.huggingface.co",
+        "source-secret-name": "model-source-credentials",
+        "evalhub-secret-name": "evalhub-credentials",
+        "values-content-secret-name": "modelops-no-values",
         "model-name": "granite-2b",
         "model-version": "v1",
         "display-name": "",
@@ -38,6 +43,7 @@ def _base_form_defaults():
         "target-throughput": "",
         "gpu-isolation-policy": "dedicated",
         "deploy-maas": "false",
+        "run-garak-owasp": "false",
         "authorized-viewers": "",
         "access-role": "view",
         "promotion-namespace-0": "vllm-staging",
@@ -56,13 +62,36 @@ def _validate_model_source_uri(model_source, model_uri):
     if not model_uri:
         errors.append(("model-id", "Model URL is required."))
         return errors
-    if model_source == "huggingface" and ("://" in model_uri or ":" in model_uri):
+    if model_source not in {"huggingface", "s3", "https", "oci"}:
+        errors.append(("model-source", "Choose Hugging Face, S3, HTTPS, or OCI."))
+    if model_source == "huggingface" and "://" in model_uri and not model_uri.startswith(("https://huggingface.co/", "hf://")):
         errors.append(("model-id", (
-            "Model ID (\"{}\") looks like a URL or OCI image reference, "
-            "not a Hugging Face repo id (e.g. \"ibm-granite/granite-3.3-2b-instruct\"). "
-            "If you're referencing a container image, switch Model Source to "
-            "\"OCI Container Registry\" first."
+            "Use an org/model ID or a Hugging Face repository URL."
         ).format(model_uri)))
+    if model_source == "s3" and not model_uri.startswith("s3://"):
+        errors.append(("model-id", "S3 sources must use s3://bucket/key or s3://bucket/prefix."))
+    if model_source == "https" and not (model_uri.startswith("https://") or model_uri == "secret://url"):
+        errors.append(("model-id", "HTTPS sources must use https:// or secret://url."))
+    if model_source == "https" and model_uri.startswith("https://"):
+        parsed = urlsplit(model_uri)
+        if parsed.query or parsed.username or parsed.password or parsed.fragment:
+            errors.append(("model-id", "Put signed URL credentials in the source Secret; query strings and fragments are not accepted."))
+    if model_source == "oci" and not model_uri:
+        errors.append(("model-id", "Enter a registry image reference."))
+    sha = (request.form.get("source-sha256") or "").strip()
+    if sha and not re.fullmatch(r"(?:sha256:)?[0-9a-fA-F]{64}", sha):
+        errors.append(("source-sha256", "Enter a 64-character SHA-256 digest, optionally prefixed with sha256:."))
+    hosts = (request.form.get("source-host-allowlist") or "").strip()
+    if hosts and any(not re.fullmatch(r"[A-Za-z0-9.-]+", host.strip()) for host in hosts.split(",")):
+        errors.append(("source-host-allowlist", "Use comma-separated DNS host names without schemes or paths."))
+    for field, label in (("source-secret-name", "model-source-credentials"),
+                         ("scan-s3-secret-name", "scan-s3-credentials"),
+                         ("result-s3-secret-name", "result-s3-credentials"),
+                         ("evalhub-secret-name", "evalhub-credentials"),
+                         ("values-content-secret-name", "modelops-no-values")):
+        name = (request.form.get(field) or label).strip()
+        if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?", name):
+            errors.append((field, "Enter a valid Kubernetes Secret name."))
     return errors
 
 
@@ -78,9 +107,6 @@ def _sanitize_oci_url(url):
     for prefix in ("https://", "http://", "docker://", "oci://"):
         if url.startswith(prefix):
             url = url[len(prefix):]
-    modelcar_prefix = "quay.io/redhat-ai-services/modelcar-catalog:"
-    if url.startswith(modelcar_prefix):
-        url = url[len(modelcar_prefix):]
     return url
 
 
@@ -96,8 +122,17 @@ def _pipeline_params_from_form(form_data):
         or "vllm-staging"
     )
 
+    tokenizer = form_data.get("model-tokenizer", "").strip()
+    model_id = model_uri if model_source == "huggingface" else (tokenizer or model_name)
     params = {
-        "model-id": model_uri,
+        "model-source": model_source,
+        "source-uri": model_uri,
+        "source-revision": form_data.get("source-revision", "").strip(),
+        "source-sha256": form_data.get("source-sha256", "").strip(),
+        "source-host-allowlist": form_data.get("source-host-allowlist", "").strip() or "huggingface.co,cdn-lfs.huggingface.co",
+        "source-secret-name": form_data.get("source-secret-name", "model-source-credentials").strip() or "model-source-credentials",
+        "source-s3-endpoint": form_data.get("s3-endpoint", "").strip(),
+        "model-id": model_id,
         "model-name": model_name,
         "model-version": form_data.get("model-version", "v1").strip() or "v1",
         "requested-by": form_data.get("requested-by", "").strip(),
@@ -111,28 +146,29 @@ def _pipeline_params_from_form(form_data):
         "release-name": model_name,
         "approval-api-url": SELF_INTERNAL_URL,
         "deploy-maas": "true" if form_data.get("deploy-maas") == "true" else "false",
-        "s3-access-key-id": DEFAULT_S3_ACCESS_KEY,
-        "s3-secret-access-key": DEFAULT_S3_SECRET_KEY,
+        "run-garak-owasp": "true" if form_data.get("run-garak-owasp") == "true" else "false",
+        "scan-s3-secret-name": form_data.get("scan-s3-secret-name", "scan-s3-credentials").strip() or "scan-s3-credentials",
+        "result-s3-secret-name": form_data.get("result-s3-secret-name", "result-s3-credentials").strip() or "result-s3-credentials",
+        "evalhub-token-secret-name": form_data.get("evalhub-secret-name", "evalhub-credentials").strip() or "evalhub-credentials",
+        "values-content-secret-name": form_data.get("values-content-secret-name", "modelops-no-values").strip() or "modelops-no-values",
+        "workspace-claim-name": form_data.get("workspace-claim-name", "guidellm-output-pvc").strip() or "guidellm-output-pvc",
     }
 
-    tokenizer = form_data.get("model-tokenizer", "").strip()
     if model_source == "oci" and model_uri:
         params["modelcar-image"] = model_uri
-        if tokenizer:
-            params["model-id"] = tokenizer
 
     for form_key, param_key in (
         ("advisor-endpoint", "advisor-endpoint"),
         ("gpu-count-override", "gpu-count-override"),
-        ("values-content", "values-content"),
+        ("source-host-allowlist", "source-host-allowlist"),
         ("artifact-cve-threshold", "artifact-cve-threshold"),
-        ("severity-threshold", "severity-threshold"),
-        ("garak-benchmarks", "garak-benchmarks"),
         ("guardrail-benchmarks", "guardrail-benchmarks"),
         ("guardrail-nemo-config", "guardrail-nemo-config"),
         ("guardrail-min-accuracy", "guardrail-min-accuracy"),
         ("openshift-console-domain", "openshift-console-domain"),
+        ("s3-endpoint", "scan-s3-endpoint"),
         ("s3-endpoint", "s3-api-endpoint"),
+        ("s3-bucket", "security-s3-bucket"),
         ("maas-gpu-count", "maas-gpu-count"),
         ("maas-runtime-image", "maas-runtime-image"),
         ("maas-authorized-group", "maas-authorized-group"),

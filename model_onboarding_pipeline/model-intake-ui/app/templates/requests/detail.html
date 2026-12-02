@@ -28,6 +28,20 @@
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Model Name</td><td>{{ spec.model.name if spec.model else '—' }}</td></tr>
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Lifecycle Profile</td><td>{{ spec.lifecycleProfile or '—' }}</td></tr>
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Requester</td><td>{{ spec.requestedBy or '—' }}</td></tr>
+            {% if status.owasp2025 %}
+            <tr><td style="font-weight:600;padding:4px 24px 4px 0">OWASP LLM 2025 scan</td><td>
+                {{ status.owasp2025.label }}
+                {% if status.owasp2025.url %} · <a href="{{ status.owasp2025.url }}">Open report</a>
+                {% elif status.owasp2025.uri %} · <code>{{ status.owasp2025.uri }}</code>{% endif %}
+            </td></tr>
+            {% endif %}
+            {% if status.promotion %}
+            <tr><td style="font-weight:600;padding:4px 24px 4px 0">Promotion Pipeline</td><td>
+                {{ status.promotion.label }}
+                {% if status.promotion.name %} · <a href="/requests/{{ status.promotion.name }}">{{ status.promotion.name }}</a>{% endif %}
+                {% if status.promotion.message %} · {{ status.promotion.message }}{% endif %}
+            </td></tr>
+            {% endif %}
             <tr>
                 <td style="font-weight:600;padding:4px 24px 4px 0">Pipeline Run</td>
                 <td>{{ meta.name }}</td>

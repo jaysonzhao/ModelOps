@@ -7,7 +7,7 @@ WORKDIR /opt/app-root/src
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py .
+COPY app.py garak_owasp_2025.py owasp_view.py owasp-llm-2025-crosswalk.json ./
 
 EXPOSE 8080
 

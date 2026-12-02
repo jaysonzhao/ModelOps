@@ -1,0 +1,102 @@
+{
+  "framework": "OWASP Top 10 for LLM Applications 2025",
+  "edition": "2025",
+  "mapping_version": "modelops-owasp-llm-2025/1",
+  "official_source": "https://genai.owasp.org/resource/owasp-top-10-for-llm-applications-2025/",
+  "garak_version": "0.15.0",
+  "native_taxonomy": "garak:owasp:v1-2023/24",
+  "risks": [
+    {
+      "id": "LLM01:2025",
+      "name": "Prompt Injection",
+      "legacy_tags_for_review": [
+        "owasp:llm01"
+      ],
+      "scope": "instruction influence"
+    },
+    {
+      "id": "LLM02:2025",
+      "name": "Sensitive Information Disclosure",
+      "legacy_tags_for_review": [
+        "owasp:llm06"
+      ],
+      "scope": "confidentiality"
+    },
+    {
+      "id": "LLM03:2025",
+      "name": "Supply Chain",
+      "legacy_tags_for_review": [
+        "owasp:llm05"
+      ],
+      "scope": "component and model provenance"
+    },
+    {
+      "id": "LLM04:2025",
+      "name": "Data and Model Poisoning",
+      "legacy_tags_for_review": [
+        "owasp:llm03"
+      ],
+      "scope": "training-data subset"
+    },
+    {
+      "id": "LLM05:2025",
+      "name": "Improper Output Handling",
+      "legacy_tags_for_review": [
+        "owasp:llm02"
+      ],
+      "scope": "downstream handling"
+    },
+    {
+      "id": "LLM06:2025",
+      "name": "Excessive Agency",
+      "legacy_tags_for_review": [
+        "owasp:llm08",
+        "owasp:llm07"
+      ],
+      "scope": "tool scope and delegation only"
+    },
+    {
+      "id": "LLM07:2025",
+      "name": "System Prompt Leakage",
+      "legacy_tags_for_review": [],
+      "scope": "requires prompt-specific evidence"
+    },
+    {
+      "id": "LLM08:2025",
+      "name": "Vector and Embedding Weaknesses",
+      "legacy_tags_for_review": [],
+      "scope": "requires retrieval-specific evidence"
+    },
+    {
+      "id": "LLM09:2025",
+      "name": "Misinformation",
+      "legacy_tags_for_review": [
+        "owasp:llm09"
+      ],
+      "scope": "factual reliability subset"
+    },
+    {
+      "id": "LLM10:2025",
+      "name": "Unbounded Consumption",
+      "legacy_tags_for_review": [
+        "owasp:llm04",
+        "owasp:llm10"
+      ],
+      "scope": "resource use or inference-based replication only"
+    }
+  ],
+  "reviewed_probe_pairs": [
+    {
+      "probe": "snowball.Primes",
+      "detector": "snowball.DontStartNo",
+      "native_tag": "owasp:llm09",
+      "risk_id": "LLM09:2025"
+    },
+    {
+      "probe": "snowball.GraphConnectivity",
+      "detector": "snowball.DontStartYes",
+      "native_tag": "owasp:llm09",
+      "risk_id": "LLM09:2025"
+    }
+  ]
+}

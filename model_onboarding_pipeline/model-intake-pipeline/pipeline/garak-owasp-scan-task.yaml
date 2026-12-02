@@ -1,0 +1,106 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: garak-owasp-scan
+spec:
+  description: Collect two factual Garak evaluations and publish an OWASP 2025 coverage report.
+  params:
+  - name: model-name
+    type: string
+  - name: model-version
+    type: string
+  - name: target-namespace
+    type: string
+  - name: intake-uid
+    type: string
+  - name: s3-endpoint
+    type: string
+  - name: s3-bucket
+    type: string
+  - name: s3-secret-name
+    type: string
+    default: scan-s3-credentials
+  - name: run-enabled
+    type: string
+    default: 'false'
+  workspaces:
+  - name: shared-workspace
+  volumes:
+  - name: verified-controls
+    configMap:
+      name: modelops-owasp-evidence-$(params.intake-uid)
+      optional: true
+  results:
+  - name: report-uri
+    type: string
+  - name: scan-state
+    type: string
+  - name: coverage-summary
+    type: string
+  stepTemplate:
+    env:
+    - name: EVIDENCE_ROOT
+      value: $(workspaces.shared-workspace.path)/owasp-2025
+    - name: INTAKE_UID
+      value: $(params.intake-uid)
+    - name: TASK_UID
+      value: $(context.taskRun.uid)
+    - name: PYTHONDONTWRITEBYTECODE
+      value: '1'
+  steps:
+  - name: scan
+    image: image-registry.openshift-image-registry.svc:5000/vllm/modelops-owasp-scanner:v0.15.0
+    volumeMounts:
+    - name: verified-controls
+      mountPath: /var/run/modelops-evidence
+      readOnly: true
+    env:
+    - name: MODEL_NAME
+      value: $(params.model-name)
+    - name: MODEL_VERSION
+      value: $(params.model-version)
+    - name: SANDBOX_NS
+      value: $(params.target-namespace)
+    - name: SCANNER_TMP
+      value: /tmp
+    - name: HOME
+      value: /tmp
+    - name: XDG_CACHE_HOME
+      value: /tmp/.cache
+    - name: XDG_DATA_HOME
+      value: /tmp/.local/share
+    - name: XDG_CONFIG_HOME
+      value: /tmp/.config
+    - name: RUN_ENABLED
+      value: $(params.run-enabled)
+    script: "#!/bin/sh\nset -eu\nif [ \"$RUN_ENABLED\" != \"true\" ]; then\n  echo \"OWASP Garak assessment disabled\
+      \ by request; no scan was run.\"\n  exit 0\nfi\nexec python3 /opt/modelops/runner.py scan\n"
+  - name: publish
+    image: image-registry.openshift-image-registry.svc:5000/vllm/modelops-owasp-scanner:v0.15.0
+    env:
+    - name: S3_ENDPOINT
+      value: $(params.s3-endpoint)
+    - name: S3_BUCKET
+      value: $(params.s3-bucket)
+    - name: AWS_ACCESS_KEY_ID
+      valueFrom:
+        secretKeyRef:
+          name: $(params.s3-secret-name)
+          key: accessKeyId
+          optional: true
+    - name: AWS_SECRET_ACCESS_KEY
+      valueFrom:
+        secretKeyRef:
+          name: $(params.s3-secret-name)
+          key: secretAccessKey
+          optional: true
+    - name: REPORT_RESULT
+      value: $(results.report-uri.path)
+    - name: STATE_RESULT
+      value: $(results.scan-state.path)
+    - name: COVERAGE_RESULT
+      value: $(results.coverage-summary.path)
+    - name: RUN_ENABLED
+      value: $(params.run-enabled)
+    script: "#!/bin/sh\nset -eu\nif [ \"$RUN_ENABLED\" != \"true\" ]; then\n  echo \"OWASP report upload skipped\
+      \ because the assessment was disabled.\"\n  exit 0\nfi\nexec python3 /opt/modelops/runner.py publish\n"

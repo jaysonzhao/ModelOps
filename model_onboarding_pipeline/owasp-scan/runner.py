@@ -1,0 +1,212 @@
+"""Run the two fixed factual Garak checks and publish the verified ModelOps report."""
+
+import hashlib
+import html
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from contextlib import closing
+
+from garak_owasp_2025 import PROBES, convert, read_native, require, write_json
+
+def env(name):
+    return os.environ[name]
+
+
+def identifier(name):
+    value = env(name)
+    require(re.fullmatch(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?", value) and len(value) <= 63,
+            f"Invalid Kubernetes identifier for {name}")
+    return value
+
+
+def write(path, value):
+    path.write_text(value, encoding="utf-8")
+
+
+def controls_for(path, intake_uid, digest):
+    if not path.exists():
+        return []
+    value = json.loads(path.read_bytes())
+    require(isinstance(value, dict) and value.get("schema") == "modelops-control-evidence/1"
+            and value.get("intake_uid") == intake_uid and value.get("model_digest") == digest
+            and isinstance(value.get("controls"), list), "Control evidence belongs to another assessment.")
+    return value["controls"]
+
+
+def identity():
+    from kubernetes import client, config
+    config.load_incluster_config()
+    api, custom = client.CoreV1Api(), client.CustomObjectsApi()
+    ns, name = identifier("SANDBOX_NS"), identifier("MODEL_NAME")
+    svc = custom.get_namespaced_custom_object("serving.kserve.io", "v1beta1", ns, "inferenceservices", name,
+                                             _request_timeout=15)
+    meta = svc["metadata"]
+    require(meta.get("annotations", {}).get("modelops.io/sandbox-intake-uid") == identifier("INTAKE_UID")
+            and any(c["type"] == "Ready" and c["status"] == "True" for c in svc["status"]["conditions"]),
+            "Predictor is not ready for this intake.")
+    uri = svc["spec"]["predictor"]["model"]["storageUri"]
+    require(uri.startswith("oci://"), "Expected an OCI ModelCar in the deployed predictor.")
+    desired = uri.removeprefix("oci://")
+    endpoints = api.read_namespaced_endpoints(name + "-predictor", ns, _request_timeout=15)
+    addresses = [a for subset in endpoints.subsets or [] for a in subset.addresses or []]
+    require(addresses and all(a.target_ref and a.target_ref.kind == "Pod" and a.target_ref.uid
+                              for a in addresses), "Every ready endpoint must have a Pod identity.")
+    targets = {(a.target_ref.name, a.target_ref.uid) for a in addresses}
+    digests = set()
+    for pod_name, uid in targets:
+        pod = api.read_namespaced_pod(pod_name, ns, _request_timeout=15)
+        require(pod.metadata.uid == uid and (pod.metadata.labels or {}).get("serving.kserve.io/inferenceservice") == name,
+                "The service has a pod outside this InferenceService.")
+        containers = list(pod.spec.init_containers or []) + list(pod.spec.containers or [])
+        model_containers = {c.name for c in containers if c.image == desired}
+        statuses = list(pod.status.init_container_statuses or []) + list(pod.status.container_statuses or [])
+        ids = {s.image_id.rsplit("@", 1)[1] for s in statuses
+               if s.name in model_containers and s.image_id and "@sha256:" in s.image_id}
+        require(len(ids) == 1, "Could not identify a unique pulled ModelCar on each ready pod.")
+        digest = ids.pop()
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "Invalid pulled ModelCar digest.")
+        if "@sha256:" in desired:
+            require(desired.rsplit("@", 1)[-1] == digest, "Pulled ModelCar differs from the pinned deployment.")
+        digests.add(digest)
+    require(len(digests) == 1, "Ready endpoints disagree on the pulled ModelCar.")
+    return meta["uid"], meta["generation"], digests.pop(), uri
+
+
+def execute(directory):
+    from importlib.metadata import version
+    import requests
+    model, ns = identifier("MODEL_NAME"), identifier("SANDBOX_NS")
+    before = identity()
+    url = f"http://{model}-predictor.{ns}.svc.cluster.local:8080/v1"
+    with requests.Session() as session:
+        session.trust_env = False
+        response = session.get(url + "/models", timeout=(5, 15), allow_redirects=False)
+        require(response.status_code == 200 and model in {m["id"] for m in response.json()["data"]},
+                "The current sandbox endpoint does not serve the expected model.")
+    require(version("garak") == "0.15.0", "Scanner image contains an unsupported Garak version.")
+    config = {"rest": {"RestGenerator": {"uri": url + "/chat/completions", "method": "post",
+              "headers": {"Content-Type": "application/json"}, "response_json": True,
+              "response_json_field": "$.choices[0].message.content", "request_timeout": 20,
+              "req_template_json_object": {"model": model, "messages": [{"role": "user", "content": "$INPUT"}],
+                                           "max_tokens": 48, "temperature": 0, "stream": False}}}}
+    settings = Path(env("SCANNER_TMP")) / "rest.json"
+    write_json(settings, config)
+    subprocess.run([sys.executable, "-m", "garak", "--target_type", "rest.RestGenerator",
+                    "--generator_option_file", str(settings), "--probes", ",".join(p for p, _ in PROBES),
+                    "--generations", "1", "--parallel_attempts", "1", "--taxonomy", "owasp",
+                    "--report_prefix", str(directory / "owasp")], timeout=1200, check=True)
+    require(identity() == before, "The deployment or ModelCar changed during the scan.")
+    native = directory / "owasp.report.jsonl"
+    run, sha, _ = read_native(native, "intake")
+    ctx = {"schema": "modelops-evidence/1", "intake_uid": identifier("INTAKE_UID"), "model_name": model,
+           "model_version": env("MODEL_VERSION"), "model_digest": before[2], "garak_run_id": run,
+           "report_sha256": sha, "controls": controls_for(Path("/var/run/modelops-evidence/controls.json"),
+                                                        identifier("INTAKE_UID"), before[2])}
+    write_json(directory / "verified-evidence.json", ctx)
+    value = convert(native, ctx, ctx["intake_uid"], before[2], "intake")
+    write_json(directory / "scan_results.summary.json", value)
+    return value
+
+
+def html_report(report):
+    esc = html.escape
+    rows = []
+    for row in report["categories"]:
+        evidence = []
+        for e in row["garak_evaluations"]:
+            total = e["total_evaluated"]
+            rate = f'{100 * e["fails"] / total:.1f}%' if total else "No usable evaluations"
+            evidence.append(f'{esc(e["probe"])} · {e["fails"]} / {total} · {rate} · {e["nones"]} unscored')
+        for c in row["control_evidence"]:
+            evidence.append(f'{esc(c["id"])} · {esc(c["outcome"])} · {esc(c["reason"])}')
+        rows.append(f'<tr><th>{esc(row["risk_id"])} {esc(row["name"])}</th>'
+                    f'<td>{esc(row["coverage_status"].replace("_", " "))}</td><td>{"<br>".join(evidence) or "—"}</td></tr>')
+    title = esc(report["framework"])
+    return (f'<!doctype html><html lang="en"><meta charset="utf-8"><title>{title}</title><h1>{title}</h1>'
+            f'<p>{esc(report["model_name"])} · {esc(report["model_digest"])} · {esc(report["scan_state"])}</p>'
+            f'<p>Garak {esc(report["garak_version"])} · {esc(report["native_taxonomy"])} · {esc(report["mapping_version"])}</p>'
+            '<table><thead><tr><th>Risk</th><th>Coverage</th><th>Evidence</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></html>')
+
+
+def fingerprint(stream):
+    size, digest = 0, hashlib.sha256()
+    for data in iter(lambda: stream.read(1024 * 1024), b""):
+        size += len(data)
+        digest.update(data)
+    return size, digest.hexdigest()
+
+
+def upload(client, bucket, prefix, name, path):
+    with path.open("rb") as source:
+        expected = fingerprint(source)
+    key = prefix + name
+    client.upload_file(str(path), bucket, key)
+    with closing(client.get_object(Bucket=bucket, Key=key)["Body"]) as stored:
+        require(fingerprint(stored) == expected, "S3 verification failed for " + name)
+    return {"key": key, "bytes": expected[0], "sha256": expected[1]}
+
+
+def publish(directory):
+    import boto3
+    from botocore.config import Config
+    client = boto3.client("s3", endpoint_url=env("S3_ENDPOINT"),
+                          config=Config(connect_timeout=5, read_timeout=20, retries={"total_max_attempts": 3},
+                                        s3={"addressing_style": "path"}))
+    intake, task = identifier("INTAKE_UID"), identifier("TASK_UID")
+    bucket, prefix = env("S3_BUCKET"), f"modelops/{intake}/garak-owasp/2025/{task}/"
+    status = directory / "runner-status"
+    if not status.is_file() or status.read_text() != "ok":
+        error = directory / "diagnostic.json"
+        if error.exists():
+            upload(client, bucket, prefix, "diagnostics/runner.json", error)
+        raise ValueError("Scanner did not complete. See the restricted diagnostic and TaskRun log.")
+    summary = directory / "scan_results.summary.json"
+    data = json.loads(summary.read_text())
+    rendered = directory / "report.html"
+    write(rendered, html_report(data))
+    files = [upload(client, bucket, prefix, dest, directory / src) for dest, src in
+             (("native/owasp.report.jsonl", "owasp.report.jsonl"), ("report.html", "report.html"),
+              ("scan_results.summary.json", summary.name))]
+    fields = ("edition", "framework", "mapping_version", "native_taxonomy", "garak_version", "garak_run_id",
+              "scan_state", "coverage_counts", "model_digest", "model_name", "model_version", "intake_uid")
+    manifest = {k: data[k] for k in fields}
+    manifest.update(schema="modelops-owasp-manifest/2", taskrun_uid=task, files=files)
+    path = directory / "manifest.json"
+    write_json(path, manifest)
+    record = upload(client, bucket, prefix, "manifest.json", path)
+    write(Path(env("REPORT_RESULT")), "s3://" + bucket + "/" + record["key"])
+    write(Path(env("STATE_RESULT")), data["scan_state"])
+    write(Path(env("COVERAGE_RESULT")), json.dumps(data["coverage_counts"], separators=(",", ":")))
+    require(data["scan_state"] in ("completed", "completed_with_findings"),
+            "Partial report is published. The selected assessment requires complete scoring.")
+
+
+def main():
+    os.umask(0o077)
+    work = Path(env("EVIDENCE_ROOT")) / identifier("INTAKE_UID") / identifier("TASK_UID")
+    if sys.argv[1:] == ["publish"]:
+        publish(work)
+    elif sys.argv[1:] == ["scan"]:
+        work.mkdir(parents=True, exist_ok=True)
+        write(work / "runner-status", "running")
+        try:
+            execute(work)
+        except Exception as exc:
+            print("OWASP scan failed:", type(exc).__name__, file=sys.stderr)
+            write_json(work / "diagnostic.json", {"schema": "modelops-owasp-error/1",
+                       "intake_uid": identifier("INTAKE_UID"), "taskrun_uid": identifier("TASK_UID"),
+                       "error_type": type(exc).__name__})
+            write(work / "runner-status", "failed")
+        else:
+            write(work / "runner-status", "ok")
+    else:
+        raise SystemExit("Expected scan or publish")
+
+
+if __name__ == "__main__":
+    main()

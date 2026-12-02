@@ -36,20 +36,9 @@ spec:
       labels:
         app: maas-db
     spec:
-      securityContext:
-        fsGroup: 26
-      initContainers:
-        - name: fix-permissions
-          image: registry.access.redhat.com/ubi9/ubi-minimal:latest
-          command:
-            - /bin/sh
-            - -c
-            - mkdir -p /var/lib/pgsql/data/userdata && chown -R 26:26 /var/lib/pgsql/data && chmod 700 /var/lib/pgsql/data /var/lib/pgsql/data/userdata
-          securityContext:
-            runAsUser: 0
-          volumeMounts:
-            - name: data
-              mountPath: /var/lib/pgsql/data
+      # Let the namespace's restricted SCC inject its allocated nonroot UID
+      # and supplemental group. The RHEL PostgreSQL image supports arbitrary
+      # UIDs; hard-coding UID/GID 26 or a root init container is rejected here.
       containers:
         - name: postgresql
           image: registry.redhat.io/rhel9/postgresql-16:latest

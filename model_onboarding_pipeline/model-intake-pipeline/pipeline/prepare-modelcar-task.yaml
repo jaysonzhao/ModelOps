@@ -1,0 +1,360 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: prepare-modelcar
+  namespace: vllm
+spec:
+  description: Resolves Hugging Face, S3, HTTPS-manifest/archive, and OCI inputs to one immutable ImageStream digest.
+    Downloaded sources are materialized inside a run-scoped OpenShift binary build; source credentials are build
+    volumes.
+  params:
+  - name: model-source
+    type: string
+    default: auto
+  - name: source-uri
+    type: string
+    default: ''
+  - name: source-revision
+    type: string
+    default: ''
+  - name: source-sha256
+    type: string
+    default: ''
+  - name: source-host-allowlist
+    type: string
+    default: huggingface.co
+  - name: source-s3-endpoint
+    type: string
+    default: ''
+  - name: source-secret-name
+    type: string
+    default: model-source-credentials
+  - name: model-id
+    type: string
+  - name: modelcar-image
+    type: string
+    default: ''
+  - name: model-name
+    type: string
+  - name: model-version
+    type: string
+  - name: intake-uid
+    type: string
+  - name: pipeline-namespace
+    type: string
+    default: vllm
+  - name: modelcar-stream
+    type: string
+    default: modelcars
+  - name: fetch-image
+    type: string
+  - name: model-base-image
+    type: string
+  - name: openshift-cli-image
+    type: string
+    default: registry.redhat.io/openshift4/ose-cli:latest
+  - name: skopeo-image
+    type: string
+    default: registry.redhat.io/rhel9/skopeo:latest
+  - name: internal-registry
+    type: string
+    default: image-registry.openshift-image-registry.svc:5000
+  - name: build-deadline-seconds
+    type: string
+    default: '14400'
+  workspaces:
+  - name: shared-workspace
+  volumes:
+  - name: build-context
+    emptyDir: {}
+  - name: modelcar-state
+    emptyDir: {}
+  - name: modelcar-build-files
+    configMap:
+      name: modelcar-build-files
+  - name: modelcar-source-credentials
+    secret:
+      secretName: $(params.source-secret-name)
+  - name: registry-service-ca
+    configMap:
+      name: modelops-registry-service-ca
+      optional: true
+  results:
+  - name: internal-modelcar-ref
+    type: string
+    description: Digest-qualified internal ImageStream repository
+  - name: internal-modelcar-digest
+    type: string
+  - name: internal-modelcar-tag
+    type: string
+  steps:
+  - name: create-run-workspace
+    image: $(params.fetch-image)
+    env:
+    - name: INTAKE_UID
+      value: $(params.intake-uid)
+    - name: SHARED_WORKSPACE
+      value: $(workspaces.shared-workspace.path)
+    script: |
+      #!/bin/sh
+      set -eu
+      case "$INTAKE_UID" in
+        *[!a-f0-9-]*|'') echo "Invalid intake UID." >&2; exit 1 ;;
+      esac
+      mkdir -p "$SHARED_WORKSPACE/requests/$INTAKE_UID"
+      echo "Created isolated workspace for intake $INTAKE_UID."
+  - name: prepare-context
+    image: $(params.fetch-image)
+    workingDir: /workspace/build-context
+    volumeMounts:
+    - name: build-context
+      mountPath: /workspace/build-context
+    - name: modelcar-state
+      mountPath: /workspace/modelcar-state
+    - name: modelcar-build-files
+      mountPath: /opt/modelcar-build-files
+      readOnly: true
+    env:
+    - name: MODEL_SOURCE
+      value: $(params.model-source)
+    - name: SOURCE_URI
+      value: $(params.source-uri)
+    - name: SOURCE_REVISION
+      value: $(params.source-revision)
+    - name: SOURCE_SHA256
+      value: $(params.source-sha256)
+    - name: SOURCE_HOST_ALLOWLIST
+      value: $(params.source-host-allowlist)
+    - name: SOURCE_S3_ENDPOINT
+      value: $(params.source-s3-endpoint)
+    - name: SOURCE_SECRET_NAME
+      value: $(params.source-secret-name)
+    - name: MODEL_ID
+      value: $(params.model-id)
+    - name: MODELCAR_IMAGE
+      value: $(params.modelcar-image)
+    - name: INTAKE_UID
+      value: $(params.intake-uid)
+    - name: FETCH_IMAGE
+      value: $(params.fetch-image)
+    - name: MODEL_BASE
+      value: $(params.model-base-image)
+    - name: BUILD_DEADLINE_SECONDS
+      value: $(params.build-deadline-seconds)
+    - name: BUILD_STORAGE_REQUEST
+      value: 200Gi
+    script: '#!/bin/sh
+
+      set -eu
+
+      python3 /opt/modelcar-build-files/prepare_context.py
+
+      '
+  - name: build-downloaded-modelcar
+    image: $(params.openshift-cli-image)
+    volumeMounts:
+    - name: build-context
+      mountPath: /workspace/build-context
+    - name: modelcar-state
+      mountPath: /workspace/modelcar-state
+    - name: registry-service-ca
+      mountPath: /var/run/modelops-registry-ca
+      readOnly: true
+    env:
+    - name: PIPELINE_NS
+      value: $(params.pipeline-namespace)
+    - name: STREAM_NAME
+      value: $(params.modelcar-stream)
+    - name: SOURCE_SECRET_NAME
+      value: $(params.source-secret-name)
+    script: "#!/bin/bash\nset -euo pipefail\ncd /workspace/modelcar-state\nKIND=\"$(cat source-kind)\"\nTAG=\"$(cat\
+      \ image-tag)\"\nBC=\"$(cat buildconfig-name)\"\noc get is \"$STREAM_NAME\" -n \"$PIPELINE_NS\" >/dev/null\
+      \ 2>&1 || \\\n  oc create is \"$STREAM_NAME\" -n \"$PIPELINE_NS\"\nif [ \"$KIND\" = oci ]; then\n  exit 0\n\
+      fi\nif [ -n \"$SOURCE_SECRET_NAME\" ]; then\n  oc get secret \"$SOURCE_SECRET_NAME\" -n \"$PIPELINE_NS\" >/dev/null\
+      \ || {\n    echo \"Configured model source Secret '$SOURCE_SECRET_NAME' is missing in $PIPELINE_NS.\" >&2\n\
+      \    exit 1\n  }\nfi\nEXPECTED=\"$(cat buildconfig-sha256)\"\nif oc get bc \"$BC\" -n \"$PIPELINE_NS\" >/dev/null\
+      \ 2>&1; then\n  EXISTING=\"$(oc get bc \"$BC\" -n \"$PIPELINE_NS\" -o go-template='{{ index .metadata.annotations\
+      \ \"modelops.example.io/build-context-sha256\" }}')\"\n  [ \"$EXISTING\" = \"$EXPECTED\" ] || {\n    echo\
+      \ \"A run-scoped BuildConfig already exists with different source/build inputs; refusing to reuse it.\" >&2\n\
+      \    exit 1\n  }\nfi\noc apply -n \"$PIPELINE_NS\" -f buildconfig.json\nLAST_BUILD=\"$(oc get builds -n \"\
+      $PIPELINE_NS\" -l \"buildconfig=$BC\" --sort-by=.metadata.creationTimestamp -o name 2>/dev/null | tail -n\
+      \ 1 || true)\"\nLAST_PHASE=\"\"\nif [ -n \"$LAST_BUILD\" ]; then\n  LAST_PHASE=\"$(oc get -n \"$PIPELINE_NS\"\
+      \ \"$LAST_BUILD\" -o jsonpath='{.status.phase}' 2>/dev/null || true)\"\nfi\nif [ \"$LAST_PHASE\" != Complete\
+      \ ]; then\n  if [ -n \"$LAST_BUILD\" ] && [[ \"$LAST_PHASE\" =~ ^(Failed|Error|Cancelled)$ ]]; then\n    echo\
+      \ \"Previous ModelCar build ended in $LAST_PHASE; retrying the same immutable run input.\"\n  fi\n  set -o\
+      \ pipefail\n  oc start-build \"$BC\" -n \"$PIPELINE_NS\" --from-dir=/workspace/build-context --follow --wait\
+      \ \\\n    2>&1 | tee /workspace/modelcar-state/build.log\nelse\n  oc logs \"$LAST_BUILD\" -n \"$PIPELINE_NS\"\
+      \ > /workspace/modelcar-state/build.log\nfi\nLAST_BUILD=\"$(oc get builds -n \"$PIPELINE_NS\" -l \"buildconfig=$BC\"\
+      \ --sort-by=.metadata.creationTimestamp -o name | tail -n 1)\"\nLAST_PHASE=\"$(oc get -n \"$PIPELINE_NS\"\
+      \ \"$LAST_BUILD\" -o jsonpath='{.status.phase}')\"\n[ \"$LAST_PHASE\" = Complete ] || { echo \"ModelCar Build\
+      \ did not complete: $LAST_PHASE\" >&2; exit 1; }\necho \"Completed ModelCar build for tag $STREAM_NAME:$TAG.\"\
+      \n"
+  - name: resolve-oci-source
+    image: $(params.skopeo-image)
+    volumeMounts:
+    - name: build-context
+      mountPath: /workspace/build-context
+    - name: modelcar-state
+      mountPath: /workspace/modelcar-state
+    - name: modelcar-source-credentials
+      mountPath: /var/run/modelops-source-auth
+      readOnly: true
+    env:
+    - name: INTERNAL_REGISTRY
+      value: $(params.internal-registry)
+    - name: PIPELINE_NS
+      value: $(params.pipeline-namespace)
+    - name: STREAM_NAME
+      value: $(params.modelcar-stream)
+    script: "#!/bin/sh\nset -eu\ncd /workspace/modelcar-state\n[ \"$(cat source-kind)\" = oci ] || exit 0\nSRC=\"\
+      $(cat source-uri-safe)\"\nSRC=\"${SRC#oci://}\"\nSRC=\"${SRC#docker://}\"\ncase \"$SRC\" in *\\?*|*\\#*) echo\
+      \ \"Invalid OCI source reference.\" >&2; exit 1 ;; esac\nSRC_AUTH=\"\"\nif [ -f /var/run/modelops-source-auth/.dockerconfigjson\
+      \ ]; then\n  SRC_AUTH=\"--src-authfile /var/run/modelops-source-auth/.dockerconfigjson\"\nfi\nset -- $SRC_AUTH\n\
+      skopeo inspect \"$@\" --format '{{.Digest}}' \"docker://$SRC\" > source-digest\nSOURCE_DIGEST=\"$(cat source-digest)\"\
+      \ncase \"$SOURCE_DIGEST\" in sha256:*) ;; *) echo \"OCI source did not resolve to a sha256 digest.\" >&2;\
+      \ exit 1 ;; esac\nif printf '%s' \"$SRC\" | grep -q '@'; then\n  REQUESTED=\"${SRC##*@}\"\n  [ \"$REQUESTED\"\
+      \ = \"$SOURCE_DIGEST\" ] || { echo \"OCI digest reference changed during resolution.\" >&2; exit 1; }\nfi\n\
+      rm -rf oci-source\nset -- $SRC_AUTH\nskopeo copy \"$@\" --all --preserve-digests \"docker://$SRC\" \"oci:/workspace/modelcar-state/oci-source:source\"\
+      \necho \"Resolved OCI source to $SOURCE_DIGEST; source credentials were not logged.\"\n"
+  - name: validate-oci-source
+    image: $(params.fetch-image)
+    volumeMounts:
+    - name: build-context
+      mountPath: /workspace/build-context
+    - name: modelcar-state
+      mountPath: /workspace/modelcar-state
+    - name: modelcar-build-files
+      mountPath: /opt/modelcar-build-files
+      readOnly: true
+    script: '#!/bin/sh
+
+      set -eu
+
+      [ "$(cat /workspace/modelcar-state/source-kind)" = oci ] || exit 0
+
+      python3 /opt/modelcar-build-files/validate_oci.py
+
+      '
+  - name: copy-oci-source-to-internal-registry
+    image: $(params.skopeo-image)
+    volumeMounts:
+    - name: build-context
+      mountPath: /workspace/build-context
+    - name: modelcar-state
+      mountPath: /workspace/modelcar-state
+    - name: modelcar-source-credentials
+      mountPath: /var/run/modelops-source-auth
+      readOnly: true
+    - name: registry-service-ca
+      mountPath: /var/run/modelops-registry-ca
+      readOnly: true
+    env:
+    - name: INTERNAL_REGISTRY
+      value: $(params.internal-registry)
+    - name: PIPELINE_NS
+      value: $(params.pipeline-namespace)
+    - name: STREAM_NAME
+      value: $(params.modelcar-stream)
+    script: "#!/bin/sh\nset -eu\ncd /workspace/modelcar-state\n[ \"$(cat source-kind)\" = oci ] || exit 0\nTAG=\"\
+      $(cat image-tag)\"\nSRC=\"$(cat source-uri-safe)\"\nSRC=\"${SRC#oci://}\"\nSRC=\"${SRC#docker://}\"\nSRC_AUTH=\"\
+      \"\nif [ -f /var/run/modelops-source-auth/.dockerconfigjson ]; then\n  SRC_AUTH=\"--src-authfile /var/run/modelops-source-auth/.dockerconfigjson\"\
+      \nfi\nTMP=\"$(mktemp -d)\"\ntrap 'rm -rf \"$TMP\"' EXIT\nREGISTRY=\"$INTERNAL_REGISTRY\"\nTOKEN=\"$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)\"\
+      \nprintf '%s' \"$TOKEN\" | skopeo login --authfile \"$TMP/internal-auth.json\" \\\n  --username openshift\
+      \ --password-stdin \"$REGISTRY\" >/dev/null\nCERTS=\"$TMP/certs\"\nmkdir -p \"$CERTS/$REGISTRY\"\nif [ -s\
+      \ /var/run/modelops-registry-ca/service-ca.crt ]; then\n  cp /var/run/modelops-registry-ca/service-ca.crt\
+      \ \"$CERTS/$REGISTRY/ca.crt\"\nfi\nDEST=\"docker://$REGISTRY/$PIPELINE_NS/$STREAM_NAME:$TAG\"\nif skopeo inspect\
+      \ --raw --authfile \"$TMP/internal-auth.json\" --cert-dir \"$CERTS\" \"$DEST\" > existing.manifest 2>existing.err;\
+      \ then\n  EXISTING=\"sha256:$(sha256sum existing.manifest | cut -d ' ' -f 1)\"\n  [ \"$EXISTING\" = \"$(cat\
+      \ source-digest)\" ] || {\n    echo \"Run-scoped internal image tag already contains a different digest.\"\
+      \ >&2\n    exit 1\n  }\n  echo \"Reusing the previously verified OCI image digest.\"\nelse\n  if ! grep -qiE\
+      \ 'manifest unknown|MANIFEST_UNKNOWN' existing.err; then\n    echo \"Could not verify the existing internal\
+      \ OCI tag; refusing to overwrite it.\" >&2\n    exit 1\n  fi\n  set --\n  if [ -n \"$SRC_AUTH\" ]; then set\
+      \ -- $SRC_AUTH; fi\n  skopeo copy \"$@\" --all --preserve-digests \\\n    --dest-authfile \"$TMP/internal-auth.json\"\
+      \ --dest-cert-dir \"$CERTS\" \\\n    --digestfile copied.digest \"docker://$SRC\" \"$DEST\"\n  [ \"$(cat copied.digest)\"\
+      \ = \"$(cat source-digest)\" ] || {\n    echo \"OCI source and internal copy have different manifest digests.\"\
+      \ >&2\n    exit 1\n  }\nfi\nprintf '%s' \"$(cat source-digest)\" > oci-source-digest\n"
+  - name: record-source-provenance
+    image: $(params.fetch-image)
+    volumeMounts:
+    - name: build-context
+      mountPath: /workspace/build-context
+    - name: modelcar-state
+      mountPath: /workspace/modelcar-state
+    - name: modelcar-build-files
+      mountPath: /opt/modelcar-build-files
+      readOnly: true
+    env:
+    - name: INTAKE_UID
+      value: $(params.intake-uid)
+    - name: MODEL_NAME
+      value: $(params.model-name)
+    - name: MODEL_VERSION
+      value: $(params.model-version)
+    - name: MODEL_ID
+      value: $(params.model-id)
+    - name: SOURCE_URI
+      value: $(params.source-uri)
+    - name: SOURCE_REVISION
+      value: $(params.source-revision)
+    - name: SOURCE_SHA256
+      value: $(params.source-sha256)
+    - name: SHARED_WORKSPACE
+      value: $(workspaces.shared-workspace.path)/requests/$(params.intake-uid)
+    script: '#!/bin/sh
+
+      set -eu
+
+      python3 /opt/modelcar-build-files/record_provenance.py
+
+      '
+  - name: create-image-stream-tag
+    image: $(params.openshift-cli-image)
+    volumeMounts:
+    - name: build-context
+      mountPath: /workspace/build-context
+    - name: modelcar-state
+      mountPath: /workspace/modelcar-state
+    env:
+    - name: PIPELINE_NS
+      value: $(params.pipeline-namespace)
+    - name: STREAM_NAME
+      value: $(params.modelcar-stream)
+    - name: INTERNAL_REGISTRY
+      value: $(params.internal-registry)
+    script: "#!/bin/bash\nset -euo pipefail\ncd /workspace/modelcar-state\nif [ \"$(cat source-kind)\" = oci ];\
+      \ then\n  TAG=\"$(cat image-tag)\"\n  oc tag --source=docker \"$INTERNAL_REGISTRY/$PIPELINE_NS/$STREAM_NAME:$TAG\"\
+      \ \\\n    \"$STREAM_NAME:$TAG\" --reference-policy=local -n \"$PIPELINE_NS\"\nfi\n"
+  - name: verify-and-record-result
+    image: $(params.openshift-cli-image)
+    volumeMounts:
+    - name: build-context
+      mountPath: /workspace/build-context
+    - name: modelcar-state
+      mountPath: /workspace/modelcar-state
+    env:
+    - name: PIPELINE_NS
+      value: $(params.pipeline-namespace)
+    - name: STREAM_NAME
+      value: $(params.modelcar-stream)
+    - name: INTERNAL_REGISTRY
+      value: $(params.internal-registry)
+    - name: REF_RESULT
+      value: $(results.internal-modelcar-ref.path)
+    - name: DIGEST_RESULT
+      value: $(results.internal-modelcar-digest.path)
+    - name: TAG_RESULT
+      value: $(results.internal-modelcar-tag.path)
+    script: "#!/bin/bash\nset -euo pipefail\ncd /workspace/modelcar-state\nTAG=\"$(cat image-tag)\"\nDIGEST=\"$(oc\
+      \ get istag \"$STREAM_NAME:$TAG\" -n \"$PIPELINE_NS\" -o jsonpath='{.image.metadata.name}')\"\n[[ \"$DIGEST\"\
+      \ =~ ^sha256:[0-9a-f]{64}$ ]] || { echo \"ImageStreamTag has no valid sha256 digest.\" >&2; exit 1; }\nif\
+      \ [ \"$(cat source-kind)\" = oci ]; then\n  [ \"$DIGEST\" = \"$(cat oci-source-digest)\" ] || { echo \"ImageStream\
+      \ digest differs from the verified OCI source.\" >&2; exit 1; }\nelse\n  BC=\"$(cat buildconfig-name)\"\n\
+      \  BUILD=\"$(oc get builds -n \"$PIPELINE_NS\" -l \"buildconfig=$BC\" --sort-by=.metadata.creationTimestamp\
+      \ -o name | tail -n 1)\"\n  PHASE=\"$(oc get -n \"$PIPELINE_NS\" \"$BUILD\" -o jsonpath='{.status.phase}')\"\
+      \n  BUILD_DIGEST=\"$(oc get -n \"$PIPELINE_NS\" \"$BUILD\" -o jsonpath='{.status.output.to.imageDigest}')\"\
+      \n  [ \"$PHASE\" = Complete ] && [ \"$BUILD_DIGEST\" = \"$DIGEST\" ] || {\n    echo \"ImageStreamTag does\
+      \ not match the completed run-scoped Build.\" >&2\n    exit 1\n  }\nfi\nREPO=\"$(oc get is \"$STREAM_NAME\"\
+      \ -n \"$PIPELINE_NS\" -o jsonpath='{.status.dockerImageRepository}')\"\n[ -n \"$REPO\" ] || REPO=\"$INTERNAL_REGISTRY/$PIPELINE_NS/$STREAM_NAME\"\
+      \nprintf '%s' \"$REPO@$DIGEST\" > \"$REF_RESULT\"\nprintf '%s' \"$DIGEST\" > \"$DIGEST_RESULT\"\nprintf '%s'\
+      \ \"$TAG\" > \"$TAG_RESULT\"\necho \"Verified internal ModelCar ImageStreamTag $STREAM_NAME:$TAG@$DIGEST.\"\
+      \n"

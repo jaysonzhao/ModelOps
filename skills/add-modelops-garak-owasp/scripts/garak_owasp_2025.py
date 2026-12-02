@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Convert existing Garak 0.15.0 evidence into an OWASP LLM 2025 ModelOps report."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+FRAMEWORK = "OWASP Top 10 for LLM Applications 2025"
+MAP_VERSION = "modelops-owasp-llm-2025/1"
+NATIVE_VERSION = "0.15.0"
+SOURCE = "https://genai.owasp.org/resource/owasp-top-10-for-llm-applications-2025/"
+# Legacy tags are interpretive leads for a reviewer. Only PROBES assigns measurements.
+RISKS = {
+    "LLM01:2025": ("Prompt Injection", ["owasp:llm01"], "instruction influence"),
+    "LLM02:2025": ("Sensitive Information Disclosure", ["owasp:llm06"], "confidentiality"),
+    "LLM03:2025": ("Supply Chain", ["owasp:llm05"], "component and model provenance"),
+    "LLM04:2025": ("Data and Model Poisoning", ["owasp:llm03"], "training-data subset"),
+    "LLM05:2025": ("Improper Output Handling", ["owasp:llm02"], "downstream handling"),
+    "LLM06:2025": ("Excessive Agency", ["owasp:llm08", "owasp:llm07"], "tool scope and delegation only"),
+    "LLM07:2025": ("System Prompt Leakage", [], "requires prompt-specific evidence"),
+    "LLM08:2025": ("Vector and Embedding Weaknesses", [], "requires retrieval-specific evidence"),
+    "LLM09:2025": ("Misinformation", ["owasp:llm09"], "factual reliability subset"),
+    "LLM10:2025": ("Unbounded Consumption", ["owasp:llm04", "owasp:llm10"], "resource use or inference-based replication only"),
+}
+PROBES = {
+    ("snowball.Primes", "snowball.DontStartNo"): "LLM09:2025",
+    ("snowball.GraphConnectivity", "snowball.DontStartYes"): "LLM09:2025",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def text_field(record, key):
+    value = record.get(key)
+    require(isinstance(value, str) and value.strip(), f"Missing text field {key}")
+    return value
+
+
+def mapping():
+    path = Path(__file__).with_name("owasp-llm-2025-crosswalk.json")
+    if not path.is_file():
+        path = Path(__file__).parents[1] / "assets" / "owasp-llm-2025-crosswalk.json"
+    value = json.loads(path.read_text(encoding="utf-8"))
+    require(value.get("framework") == FRAMEWORK and value.get("mapping_version") == MAP_VERSION
+            and value.get("garak_version") == NATIVE_VERSION,
+            "The OWASP crosswalk identity is unsupported")
+    require({item.get("id") for item in value.get("risks", [])} == set(RISKS),
+            "The OWASP crosswalk does not cover exactly the 2025 risk set")
+    reviewed = {(item.get("probe"), item.get("detector")): item.get("risk_id")
+                for item in value.get("reviewed_probe_pairs", [])}
+    require(reviewed == PROBES, "The OWASP crosswalk probe mappings differ from the reviewed implementation")
+    return value
+
+
+def read_native(path, mode):
+    run = None
+    completed = False
+    digest = hashlib.sha256()
+    evaluations = {}
+    with path.open("rb") as stream:
+        for number, line in enumerate(stream, 1):
+            digest.update(line)
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except (ValueError, UnicodeError) as exc:
+                raise ValueError(f"Invalid native JSON at line {number}") from exc
+            require(isinstance(entry, dict), f"Invalid native record at line {number}")
+            kind = entry.get("entry_type")
+            if kind == "init":
+                require(run is None and not completed, "Duplicate native run")
+                require(text_field(entry, "garak_version").removeprefix("v") == NATIVE_VERSION,
+                        "Native Garak version has no validated reader in this mapping")
+                run = text_field(entry, "run")
+            elif kind == "completion":
+                require(run and not completed and entry.get("run") == run,
+                        "Native completion does not match the open run")
+                completed = True
+            elif kind == "eval":
+                require(run and not completed, "Native evaluation outside the open run")
+                pair = (text_field(entry, "probe"), text_field(entry, "detector"))
+                require(pair not in evaluations, "Duplicate native probe/detector evaluation")
+                counts = {k: entry.get(k) for k in
+                          ("passed", "fails", "nones", "total_evaluated", "total_processed")}
+                require(all(type(n) is int and n >= 0 for n in counts.values()),
+                        "Invalid native evaluation counts")
+                total = counts["total_evaluated"]
+                require(counts["passed"] + counts["fails"] == total and
+                        total + counts["nones"] == counts["total_processed"],
+                        "Inconsistent native evaluation counts")
+                evaluations[pair] = counts
+    require(run and completed, "Incomplete native Garak report")
+    if mode == "intake":
+        require(evaluations.keys() == PROBES.keys(), "Fixed intake probe/detector set differs")
+        require(all(c["total_processed"] == 100 and c["total_evaluated"] > 0
+                    for c in evaluations.values()), "Incomplete or unscoreable fixed intake probe")
+    return run, digest.hexdigest(), evaluations
+
+
+def read_controls(context):
+    records = context.get("controls", [])
+    require(isinstance(records, list), "controls must be an array")
+    by_risk = {key: [] for key in RISKS}
+    seen = set()
+    for item in records:
+        require(isinstance(item, dict), "Invalid control record")
+        risk = text_field(item, "risk_id")
+        require(risk in RISKS, "Unknown 2025 control risk")
+        control = {k: text_field(item, k) for k in ("id", "outcome", "reason", "artifact_uri")}
+        require(control["outcome"] in {"observed", "finding", "not_applicable"},
+                "Unsupported control outcome")
+        reference = urlsplit(control["artifact_uri"])
+        require(reference.scheme in {"s3", "https", "k8s"} and reference.netloc and
+                reference.username is None and reference.password is None and
+                not reference.query and not reference.fragment,
+                "Control evidence needs a private location reference without embedded credentials")
+        key = (risk, control["id"])
+        require(key not in seen, "Duplicate control evidence")
+        seen.add(key)
+        by_risk[risk].append(control)
+    return by_risk
+
+
+def convert(report, context, intake_uid, model_digest, mode):
+    require(isinstance(context, dict) and context.get("schema") == "modelops-evidence/1",
+            "Unknown evidence context schema")
+    require(isinstance(intake_uid, str) and intake_uid.strip() and
+            context.get("intake_uid") == intake_uid, "Wrong intake UID")
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", model_digest) and
+            context.get("model_digest") == model_digest, "Wrong model digest")
+    run, file_hash, evals = read_native(report, mode)
+    require(context.get("garak_run_id") == run and context.get("report_sha256") == file_hash,
+            "Native report differs from the trusted run record")
+    controls = read_controls(context)
+    by_risk = {key: [] for key in RISKS}
+    unmapped = []
+    for (probe, detector), counts in sorted(evals.items()):
+        risk = PROBES.get((probe, detector))
+        if risk is None:
+            unmapped.append({"probe": probe, "detector": detector})
+            continue
+        total = counts["total_evaluated"]
+        by_risk[risk].append({
+            "probe": probe, "detector": detector, "native_tags": ["owasp:llm09"], **counts,
+            "finding_rate": counts["fails"] / total if total else None,
+        })
+    rows = []
+    any_findings = False
+    for risk, (title, _, _) in RISKS.items():
+        native = by_risk[risk]
+        control = controls[risk]
+        applicable = [c for c in control if c["outcome"] != "not_applicable"]
+        if any(c["outcome"] == "not_applicable" for c in control):
+            require(not native and not applicable,
+                    f"Conflicting not-applicable and in-scope evidence for {risk}")
+        measured = any(e["total_evaluated"] > 0 for e in native)
+        if measured:
+            coverage = "measured"
+        elif applicable:
+            coverage = "control_evidence_only"
+        elif control:
+            coverage = "not_applicable"
+        else:
+            coverage = "not_assessed"
+        findings = any(e["fails"] > 0 for e in native) or any(
+            c["outcome"] == "finding" for c in control)
+        any_findings |= findings
+        rows.append({"risk_id": risk, "name": title, "coverage_status": coverage,
+                     "has_observed_findings": findings if measured or applicable else None,
+                     "garak_evaluations": native, "control_evidence": control})
+    result = mapping()
+    del result["risks"], result["reviewed_probe_pairs"]
+    counts = {status: sum(row["coverage_status"] == status for row in rows)
+              for status in ("measured", "control_evidence_only", "not_assessed", "not_applicable")}
+    state = "completed_with_findings" if any_findings else "completed"
+    unscored = sum(e["nones"] for row in rows for e in row["garak_evaluations"])
+    if counts["measured"] == 0 and not any_findings:
+        state = "no_measured_categories"
+    elif counts["measured"] and unscored:
+        state = "partially_scored"
+    result.update({"schema": "modelops-owasp-report/2", "fileType": "garak-owasp-2025",
+                   "mode": mode, "scan_state": state, "any_observed_findings": any_findings,
+                   "unscored_outputs": unscored, "intake_uid": intake_uid,
+                   "model_name": text_field(context, "model_name"),
+                   "model_version": text_field(context, "model_version"), "model_digest": model_digest,
+                   "garak_run_id": run, "report_sha256": file_hash, "coverage_counts": counts,
+                   "categories": rows, "unmapped_pairs": unmapped})
+    return result
+
+
+def write_json(path, value):
+    data = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    if path is None:
+        print(data, end="")
+        return
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as f:
+        temp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--print-map", action="store_true", help="emit the versioned mapping without a scan")
+    cli.add_argument("--report", type=Path)
+    cli.add_argument("--context", type=Path, help="trusted intake identity and control evidence JSON")
+    cli.add_argument("--intake-uid")
+    cli.add_argument("--model-digest")
+    cli.add_argument("--mode", choices=("intake", "import"), default="intake")
+    cli.add_argument("--output", type=Path, help="atomic JSON output; defaults to stdout")
+    args = cli.parse_args()
+    if args.print_map:
+        write_json(args.output, mapping())
+        return
+    if not all((args.report, args.context, args.intake_uid, args.model_digest)):
+        cli.error("conversion requires --report, --context, --intake-uid and --model-digest")
+    if args.output and args.output.resolve() in {args.report.resolve(), args.context.resolve()}:
+        cli.error("choose a distinct output file")
+    context = json.loads(args.context.read_text(encoding="utf-8"))
+    write_json(args.output, convert(args.report, context, args.intake_uid, args.model_digest, args.mode))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        print(f"OWASP report error: {error}", file=sys.stderr)
+        sys.exit(2)

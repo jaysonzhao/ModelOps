@@ -1,0 +1,14 @@
+interface:
+  display_name: Build and publish ModelOps ModelCars
+  short_description: Build an ImageStream model and publish its verified digest.
+  default_prompt: Use $build-modelops-modelcar to build and publish a ModelCar for
+    ModelOps using the configured registry.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

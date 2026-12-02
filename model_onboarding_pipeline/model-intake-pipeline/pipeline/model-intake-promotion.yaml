@@ -1,0 +1,464 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: model-intake-promotion
+spec:
+  description: Promotion stage triggered after sandbox teardown and verified ModelCar publication. Resolved inputs
+    come from a checksummed handoff.
+  params:
+  - default: view
+    description: ClusterRole bound for each authorized viewer (view = read-only).
+    name: access-role
+    type: string
+  - default: ''
+    description: Optional URL of an external GPU Deployment Advisor agentic endpoint (e.g. a RunPod endpoint). Empty
+      = use the built-in local heuristic.
+    name: advisor-endpoint
+    type: string
+  - default: gpu-advisor-credentials
+    description: Secret (in this namespace) with an "api-key" key for advisor-endpoint
+    name: advisor-secret-name
+    type: string
+  - default: '300'
+    description: HTTP timeout (seconds) when calling advisor-endpoint
+    name: advisor-timeout-seconds
+    type: string
+  - default: 'false'
+    description: Allow MIG (Multi-Instance GPU)
+    name: allow-mig
+    type: string
+  - default: 'false'
+    description: Allow time-slicing only when GPU isolation policy is shared
+    name: allow-time-slicing
+    type: string
+  - default: http://model-intake.vllm.svc.cluster.local:8080
+    description: Base URL of the model-intake app. Empty = auto-approve (skips human review).
+    name: approval-api-url
+    type: string
+  - default: '15'
+    description: Seconds between approval status polls
+    name: approval-poll-interval-seconds
+    type: string
+  - default: '3600'
+    description: Max seconds to wait for human approval before failing
+    name: approval-timeout-seconds
+    type: string
+  - default: ''
+    description: Comma-separated users and/or groups allowed to SEE the promoted model in the OpenShift AI dashboard.
+      Prefix an entry with 'group:' for an OpenShift Group; otherwise it is a User. Empty = default visibility (cluster-admins
+      / existing project members only).
+    name: authorized-viewers
+    type: string
+  - default: https://redhat-ai-services.github.io/helm-charts/
+    description: Helm chart repo URL
+    name: chart-url
+    type: string
+  - default: 0.7.1
+    description: vllm-kserve Helm chart version
+    name: chart-version
+    type: string
+  - default: gpu-cluster-policy
+    description: NVIDIA ClusterPolicy CR name to patch when enabling time-slicing
+    name: clusterpolicy-name
+    type: string
+  - default: '4'
+    description: Concurrency (number of sequences)
+    name: concurrency
+    type: string
+  - default: '32768'
+    description: Context length for model
+    name: context-length
+    type: string
+  - default: 'False'
+    description: Use custom benchmark data for GuideLLM
+    name: custom-data
+    type: string
+  - default: 'false'
+    description: Set to "true" to deploy the model via MaaS as a final production step
+    name: deploy-maas
+    type: string
+  - name: evalhub-token-secret-name
+    type: string
+    default: evalhub-credentials
+    description: Secret with token key for EvalHub.
+  - default: evalhub-redhat-ods-applications.apps.cluster-fz7vw.fz7vw.sandbox5177.opentlc.com
+    description: EvalHub base URL (host only, no protocol prefix)
+    name: evalhub-url
+    type: string
+  - default: ''
+    description: Optional manual GPU-count override for deploy-model
+    name: gpu-count-override
+    type: string
+  - default: dedicated
+    description: GPU isolation policy (dedicated, shared)
+    name: gpu-isolation-policy
+    type: string
+  - default: nvidia-gpu-operator
+    description: Namespace of the NVIDIA GPU Operator (for the time-slicing ConfigMap)
+    name: gpu-operator-namespace
+    type: string
+  - default: '40'
+    description: GuideLLM max benchmark requests
+    name: guidellm-max-requests
+    type: string
+  - default: '60'
+    description: GuideLLM max benchmark duration in seconds
+    name: guidellm-max-seconds
+    type: string
+  - default: '128'
+    description: GuideLLM synthetic output size in tokens
+    name: guidellm-output-tokens
+    type: string
+  - default: '2700'
+    description: Seconds to wait for the EvalHub GuideLLM job to finish
+    name: guidellm-poll-timeout-seconds
+    type: string
+  - default: constant
+    description: GuideLLM benchmark profile (constant, sweep, throughput)
+    name: guidellm-profile
+    type: string
+  - default: '256'
+    description: GuideLLM synthetic prompt size in tokens
+    name: guidellm-prompt-tokens
+    type: string
+  - default: '4'
+    description: GuideLLM request rate (requests per second)
+    name: guidellm-rate
+    type: string
+  - default: gpu
+    description: Name of a pre-registered OpenShift AI HardwareProfile CR providing GPU sizing
+    name: hardware-profile-name
+    type: string
+  - default: redhat-ods-applications
+    description: Namespace of the HardwareProfile CR named above.
+    name: hardware-profile-namespace
+    type: string
+  - default: system:authenticated
+    description: OpenShift Group authorized to access the production MaaS deployment (used in MaaSAuthPolicy + MaaSSubscription).
+      Leave as "system:authenticated" to allow all users, or specify a group like "ml-team" to restrict access.
+    name: maas-authorized-group
+    type: string
+  - default: '1'
+    description: Number of GPUs for the MaaS LLMInferenceService
+    name: maas-gpu-count
+    type: string
+  - default: models-as-a-service
+    description: Namespace for MaaSAuthPolicy + MaaSSubscription
+    name: maas-policy-ns
+    type: string
+  - default: registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:ba060ec145e1b7ac3a3b25b89fc75f7d146746156990ff5858235eaa9d158e32
+    description: Runtime container image for the MaaS LLMInferenceService
+    name: maas-runtime-image
+    type: string
+  - default: llm
+    description: Namespace for LLMInferenceService + MaaSModelRef
+    name: maas-serving-ns
+    type: string
+  - default: '8'
+    description: Upper bound on time-slicing replicas the advisor will recommend per GPU
+    name: max-time-slices
+    type: string
+  - default: ibm-granite/granite-3.3-2b-instruct
+    description: Hugging Face model ID
+    name: model-id
+    type: string
+  - default: granite-2b
+    description: Model name identifier (registry identity across the whole pipeline)
+    name: model-name
+    type: string
+  - default: ModelOps Platform Team
+    name: model-reg-author
+    type: string
+  - default: v1
+    description: Model Registry version name for this onboarding run
+    name: model-version
+    type: string
+  - default: ''
+    description: Optional explicit modelcar OCI image ref (e.g. quay.io/redhat-ai-services/modelcar-catalog:llama-3.2-1b-instruct).
+      When set, both the compliance scan and the deploy tasks use it verbatim and skip the model-id -> modelcar-repo:tag
+      derivation.
+    name: modelcar-image
+    type: string
+  - default: '8080'
+    description: Model Registry REST port
+    name: mr-port
+    type: string
+  - default: http://modelops-registry-rest.rhoai-model-registries.svc.cluster.local
+    description: OpenShift AI Model Registry REST base URL (in-cluster service)
+    name: mr-server
+    type: string
+  - default: apps.cluster-fz7vw.fz7vw.sandbox5177.opentlc.com
+    description: OpenShift AI console apps domain for EvalHub result links
+    name: openshift-console-domain
+    type: string
+  - default: ''
+    description: Who triggered this pipeline run (shown in the approval UI)
+    name: requested-by
+    type: string
+  - name: result-s3-secret-name
+    type: string
+    default: result-s3-credentials
+    description: Secret with accessKeyId and secretAccessKey for benchmark uploads.
+  - default: http://s3.openshift-storage.svc.cluster.local:80
+    description: S3 endpoint for benchmark/eval result uploads
+    name: s3-api-endpoint
+    type: string
+  - default: registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:ba060ec145e1b7ac3a3b25b89fc75f7d146746156990ff5858235eaa9d158e32
+    description: Container image for the vLLM ServingRuntime (sandbox + staging deploys)
+    name: serving-runtime-image
+    type: string
+  - default: vllm-staging
+    description: Staging (models-as-a-service) namespace for phase 2
+    name: staging-namespace
+    type: string
+  - default: modelops-time-slicing
+    description: Name of the time-slicing device-plugin ConfigMap the advisor generates
+    name: time-slicing-configmap
+    type: string
+  - name: values-content-secret-name
+    type: string
+    default: modelops-no-values
+    description: Secret with optional values.yaml key consumed by the model chart.
+  tasks:
+  - name: gpu-advisor-staging
+    params:
+    - name: model-id
+      value: $(params.model-id)
+    - name: plan-id
+      value: $(context.pipelineRun.name)
+    - name: environment
+      value: staging (cluster 2)
+    - name: target-namespace
+      value: $(params.staging-namespace)
+    - name: context-length
+      value: $(params.context-length)
+    - name: concurrency
+      value: $(params.concurrency)
+    - name: allow-time-slicing
+      value: $(params.allow-time-slicing)
+    - name: allow-mig
+      value: $(params.allow-mig)
+    - name: gpu-isolation-policy
+      value: $(params.gpu-isolation-policy)
+    - name: gpu-operator-namespace
+      value: $(params.gpu-operator-namespace)
+    - name: clusterpolicy-name
+      value: $(params.clusterpolicy-name)
+    - name: time-slicing-configmap
+      value: $(params.time-slicing-configmap)
+    - name: max-time-slices
+      value: $(params.max-time-slices)
+    - name: advisor-endpoint
+      value: $(params.advisor-endpoint)
+    - name: advisor-secret-name
+      value: $(params.advisor-secret-name)
+    - name: advisor-timeout-seconds
+      value: $(params.advisor-timeout-seconds)
+    taskRef:
+      kind: Task
+      name: gpu-advisor
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+  - name: wait-for-approval
+    params:
+    - name: model-id
+      value: $(params.model-id)
+    - name: model-name
+      value: $(params.model-name)
+    - name: target-namespace
+      value: $(params.staging-namespace)
+    - name: plan-id
+      value: $(context.pipelineRun.name)
+    - name: requested-by
+      value: $(params.requested-by)
+    - name: approval-api-url
+      value: $(params.approval-api-url)
+    - name: poll-interval-seconds
+      value: $(params.approval-poll-interval-seconds)
+    - name: timeout-seconds
+      value: $(params.approval-timeout-seconds)
+    runAfter:
+    - gpu-advisor-staging
+    taskRef:
+      kind: Task
+      name: wait-for-approval
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+  - name: apply-gpu-sharing-staging
+    runAfter:
+    - wait-for-approval
+    taskRef:
+      kind: Task
+      name: apply-gpu-sharing
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+  - name: deploy-model-staging
+    params:
+    - name: releaseName
+      value: $(params.model-name)
+    - name: namespace
+      value: $(params.staging-namespace)
+    - name: chartUrl
+      value: $(params.chart-url)
+    - name: chartVersion
+      value: $(params.chart-version)
+    - name: model-id
+      value: $(params.model-id)
+    - name: modelcar-image
+      value: $(params.modelcar-image)
+    - name: valuesContent
+      value: ''
+    - name: gpu-count-override
+      value: $(params.gpu-count-override)
+    - name: hardwareProfileName
+      value: $(params.hardware-profile-name)
+    - name: hardwareProfileNamespace
+      value: $(params.hardware-profile-namespace)
+    - name: servingRuntimeImage
+      value: $(params.serving-runtime-image)
+    - name: valuesContentSecretName
+      value: $(params.values-content-secret-name)
+    runAfter:
+    - apply-gpu-sharing-staging
+    taskRef:
+      kind: Task
+      name: deploy-model
+    retries: 3
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+  - name: grant-model-access
+    params:
+    - name: model-name
+      value: $(params.model-name)
+    - name: namespace
+      value: $(params.staging-namespace)
+    - name: authorized-viewers
+      value: $(params.authorized-viewers)
+    - name: access-role
+      value: $(params.access-role)
+    runAfter:
+    - deploy-model-staging
+    taskRef:
+      kind: Task
+      name: grant-model-access
+  - name: benchmark
+    params:
+    - name: target
+      value: http://$(params.model-name)-predictor.$(params.staging-namespace).svc.cluster.local:8080/v1
+    - name: model-name
+      value: $(params.model-name)
+    - name: evalhub-url
+      value: $(params.evalhub-url)
+    - name: tenant-ns
+      value: $(params.staging-namespace)
+    - name: guidellm-profile
+      value: $(params.guidellm-profile)
+    - name: guidellm-rate
+      value: $(params.guidellm-rate)
+    - name: guidellm-max-seconds
+      value: $(params.guidellm-max-seconds)
+    - name: guidellm-max-requests
+      value: $(params.guidellm-max-requests)
+    - name: guidellm-prompt-tokens
+      value: $(params.guidellm-prompt-tokens)
+    - name: guidellm-output-tokens
+      value: $(params.guidellm-output-tokens)
+    - name: poll-timeout-seconds
+      value: $(params.guidellm-poll-timeout-seconds)
+    - name: evalhub-token-secret-name
+      value: $(params.evalhub-token-secret-name)
+    timeout: 1h30m0s
+    runAfter:
+    - deploy-model-staging
+    taskRef:
+      kind: Task
+      name: guidellm-benchmark
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+  - name: upload-guide-llm-results
+    params:
+    - name: s3-api-endpoint
+      value: $(params.s3-api-endpoint)
+    - name: s3-secret-name
+      value: $(params.result-s3-secret-name)
+    runAfter:
+    - benchmark
+    taskRef:
+      kind: Task
+      name: upload-guidellm-benchmark-results
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+  - name: register-model-and-results
+    params:
+    - name: model-name
+      value: $(params.model-name)
+    - name: model-version
+      value: $(params.model-version)
+    - name: model-url
+      value: $(params.modelcar-image)
+    - name: model-reg-author
+      value: $(params.model-reg-author)
+    - name: mr-server
+      value: $(params.mr-server)
+    - name: mr-port
+      value: $(params.mr-port)
+    - name: staging-namespace
+      value: $(params.staging-namespace)
+    - name: custom-data
+      value: $(params.custom-data)
+    - name: openshift-console-domain
+      value: $(params.openshift-console-domain)
+    - name: evalhub-garak-job-id
+      value: ''
+    - name: evalhub-guidellm-job-id
+      value: ''
+    - name: tenant-ns
+      value: $(params.staging-namespace)
+    runAfter:
+    - upload-guide-llm-results
+    taskRef:
+      kind: Task
+      name: model-registry
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+  - name: deploy-maas
+    params:
+    - name: model-name
+      value: $(params.model-name)
+    - name: model-id
+      value: $(params.model-id)
+    - name: modelcar-image
+      value: $(params.modelcar-image)
+    - name: maas-serving-ns
+      value: $(params.maas-serving-ns)
+    - name: maas-policy-ns
+      value: $(params.maas-policy-ns)
+    - name: gpu-count
+      value: $(params.maas-gpu-count)
+    - name: runtime-image
+      value: $(params.maas-runtime-image)
+    - name: authorized-group
+      value: $(params.maas-authorized-group)
+    runAfter:
+    - register-model-and-results
+    when:
+    - input: $(params.deploy-maas)
+      operator: in
+      values:
+      - 'true'
+    taskRef:
+      kind: Task
+      name: deploy-maas
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+  workspaces:
+  - description: Per-intake workspace shared across the two pipeline stages.
+    name: shared-workspace

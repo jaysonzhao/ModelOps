@@ -8,13 +8,15 @@ metadata:
 
 # ModelOps Tutorial Pipeline Deployment
 
-You are responsible for deploying and validating the ModelOps end-to-end LLM onboarding pipeline on an OpenShift cluster. The pipeline simulates onboarding an LLM: governance scans in a sandbox → Model Registry registration → human approval → promotion to staging → benchmarking → (optional) MaaS production deployment.
+You are responsible for deploying and validating the ModelOps end-to-end LLM onboarding pipeline on OpenShift. Intake starts a sandbox PipelineRun; verified ModelCar publication then triggers a separate promotion PipelineRun for staging.
 
 The pipeline runs on a single cluster with two namespaces simulating separate environments:
 - `vllm` — sandbox for automated governance scans
 - `vllm-staging` — staging for human-gated promotion + benchmarking
 
-**Pipeline flow**: compliance/artifact scan → GPU advisor (sandbox) → GPU sharing → deploy → prompt_injection scan (passthrough / without rails) → prompt_injection scan (DeBERTa / with rails) → OpenShift domain Q&A (token F1) → teardown → GPU advisor (staging) → human approval → GPU sharing (staging) → staging deploy → grant access → benchmark → register model → (optional) MaaS deploy.
+**Sandbox (`model-intake-pipeline`)**: prepare/import ModelCar into the internal ImageStream → compliance and GPU planning → deploy → shared prompt-injection test without and with NeMo Guardrails → OpenShift Q&A → optional OWASP LLM 2025 Garak assessment → teardown → publish a verified digest to `quay.io/rh-demos/modelops/<model-name>:<model-version>` → create the handoff.
+
+**Promotion (`model-intake-promotion`)**: dispatcher creates one child run from the verified handoff and digest → GPU planning → human approval → staging deployment → GuideLLM benchmark → registry update → optional MaaS deployment. The internal ImageStream is a sandbox build/governance input; promotion deploys the Quay image.
 
 ## Sub-Skills
 
@@ -29,6 +31,9 @@ Each component is a separate skill loaded on demand. Start with `deploy-openshif
 | `configure-maas-platform` | `skills/configure-maas-platform/SKILL.md` | Full MaaS platform setup: Connectivity Link, Authorino TLS, PostgreSQL, monitoring, Gateway, DataScienceCluster enablement, namespaces, RBAC, routing. Also: DNS hijacking, MaaS troubleshooting. |
 | `deploy-model-intake-ui` | `skills/deploy-model-intake-ui/SKILL.md` | Building and deploying the model intake web app for form-based pipeline run submission and human approval. Also: approval workflow troubleshooting. |
 | `deploy-results-ui` | `skills/deploy-results-ui/SKILL.md` | Deploying the benchmark results viewer (GuideLLM charts + lm-eval tables). |
+| `build-modelops-modelcar` | `skills/build-modelops-modelcar/SKILL.md` | Ingest sources, build a ModelCar, and publish a verified Quay digest. |
+| `split-modelops-promotion` | `skills/split-modelops-promotion/SKILL.md` | Maintain the sandbox/promotion boundary and automatic handoff. |
+| `add-modelops-garak-owasp` | `skills/add-modelops-garak-owasp/SKILL.md` | Maintain the optional OWASP scan and its S3/report-viewer evidence. |
 
 ## Deployment Order
 
@@ -57,6 +62,8 @@ Key pipeline parameters (set via the model intake UI form or PipelineRun):
 
 - `model-id`: HuggingFace model ID (default: `ibm-granite/granite-3.3-2b-instruct`)
 - `modelcar-image`: Optional explicit modelcar OCI image ref
+- `model-source`, `source-uri`: Source selector and locator for Hugging Face, S3, HTTPS or OCI inputs
+- `run-garak-owasp`: Set to `"true"` to run the opt-in OWASP LLM 2025 assessment; default is off
 - `model-name`: Kubernetes-safe deployment identifier (becomes Helm release name + endpoint hostname)
 - `model-version`: Registry version label (e.g. `v1`)
 - `authorized-viewers`: Comma-separated users/groups for RHOAI dashboard visibility. Prefix with `group:` for OpenShift Groups.

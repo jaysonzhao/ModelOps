@@ -1,0 +1,101 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: publish-modelcar
+  namespace: vllm
+spec:
+  description: Runs only after the sandbox predictor is verified gone. Publishes the immutable internal ModelCar
+    digest to the configured registry tag, refuses to overwrite a different existing version, and verifies both
+    remote tags.
+  params:
+  - name: internal-modelcar-ref
+    type: string
+  - name: internal-modelcar-digest
+    type: string
+  - name: model-name
+    type: string
+  - name: model-version
+    type: string
+  - name: intake-uid
+    type: string
+  - name: export-secret-name
+    type: string
+    default: jaysonzhao-pull-secret
+  - name: internal-registry
+    type: string
+    default: image-registry.openshift-image-registry.svc:5000
+  - name: skopeo-image
+    type: string
+    default: registry.redhat.io/rhel9/skopeo:latest
+  - name: pipeline-namespace
+    type: string
+    default: vllm
+  workspaces:
+  - name: shared-workspace
+  volumes:
+  - name: modelcar-build-files
+    configMap:
+      name: modelcar-build-files
+  - name: modelcar-publishing
+    configMap:
+      name: modelcar-publishing
+      optional: true
+  - name: modelcar-export-auth
+    secret:
+      secretName: $(params.export-secret-name)
+      optional: true
+  - name: registry-service-ca
+    configMap:
+      name: modelops-registry-service-ca
+      optional: true
+  results:
+  - name: published-modelcar-ref
+    type: string
+  - name: published-modelcar-digest
+    type: string
+  - name: published-modelcar-tag
+    type: string
+  steps:
+  - name: publish-and-verify
+    image: $(params.skopeo-image)
+    volumeMounts:
+    - name: modelcar-build-files
+      mountPath: /opt/modelcar-build-files
+      readOnly: true
+    - name: modelcar-publishing
+      mountPath: /var/run/modelcar-publishing
+      readOnly: true
+    - name: modelcar-export-auth
+      mountPath: /var/run/modelcar-export-auth
+      readOnly: true
+    - name: registry-service-ca
+      mountPath: /var/run/modelops-registry-ca
+      readOnly: true
+    env:
+    - name: INTERNAL_MODELCAR_REF
+      value: $(params.internal-modelcar-ref)
+    - name: INTERNAL_MODELCAR_DIGEST
+      value: $(params.internal-modelcar-digest)
+    - name: MODEL_NAME
+      value: $(params.model-name)
+    - name: MODEL_VERSION
+      value: $(params.model-version)
+    - name: INTERNAL_REGISTRY
+      value: $(params.internal-registry)
+    - name: PIPELINE_NS
+      value: $(params.pipeline-namespace)
+    - name: PUBLISHED_REF_RESULT
+      value: $(results.published-modelcar-ref.path)
+    - name: PUBLISHED_DIGEST_RESULT
+      value: $(results.published-modelcar-digest.path)
+    - name: PUBLISHED_TAG_RESULT
+      value: $(results.published-modelcar-tag.path)
+    - name: SHARED_WORKSPACE
+      value: $(workspaces.shared-workspace.path)
+    script: '#!/bin/sh
+
+      set -eu
+
+      /bin/sh /opt/modelcar-build-files/publish_modelcar.sh
+
+      '

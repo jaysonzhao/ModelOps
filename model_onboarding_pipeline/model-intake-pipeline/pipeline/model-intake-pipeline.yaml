@@ -3,1038 +3,934 @@ kind: Pipeline
 metadata:
   name: model-intake-pipeline
 spec:
-  description: |
-    ModelOps LLM onboarding pipeline (single-cluster demo).
-
-    PHASE 1 - Sandbox governance (namespace: target-namespace, e.g. vllm):
-      1. compliance-artifact-scan : pull the candidate model into a sandbox,
-         run a compliance policy check on its OCI artifact and a real Trivy
-         vulnerability scan of the serving image; REGISTER the model in the
-         OpenShift AI Model Registry with the results. On failure the model is
-         still registered (marked FAILED, with S3 report links) and the
-         pipeline halts BEFORE any deploy.
-      2. gpu-advisor-sandbox : GPU capacity plan for sandbox deploy.
-      3. apply-gpu-sharing-sandbox : enable time-slicing if needed.
-      4. deploy-model : deploy via Helm so it can be scanned live.
-      5. security-scan (prompt_injection WITHOUT rails) : same NeMo
-         allow/block test as the with-guardrail step, against a passthrough
-         NemoGuardrails config (empty input flows). Records the baseline;
-         min-accuracy 0 so always-allow ~50% does not fail the gate.
-      6. security-scan-guardrail (prompt_injection WITH DeBERTa rails) :
-         identical labeled jailbreak vs benign set (jackhhao plus article
-         examples) via POST /v1/guardrail/checks. Gate on accuracy (>= 0.80).
-      6b. openshift-qa-eval : EvalHub BYOP (edd-demo token F1) — five static
-         Red Hat OpenShift Q&A items against the live sandbox /v1 chat
-         endpoint. Gate on mean combined_score (default 0.30).
-
-    Because tasks are chained with runAfter, a failure in the compliance
-    scan, either prompt_injection gate, or OpenShift domain Q&A halts the
-    pipeline - so the staging phase is reached ONLY when all four gates pass.
-
-    PHASE 2 - Promote to staging (namespace: staging-namespace, e.g.
-    vllm-staging):
-      7. teardown-model : free the sandbox GPU (after OpenShift Q&A).
-      8. gpu-advisor-staging : GPU capacity plan for staging.
-      9. wait-for-approval : human approval gate.
-      10. apply-gpu-sharing-staging : enable staging time-slicing if needed.
-      11. deploy-model-staging : deploy via Helm into staging.
-      12. grant-model-access : namespace RBAC for RHOAI dashboard visibility.
-      13. benchmark (GuideLLM via EvalHub) -> upload-guide-llm-results (S3)
-      14. register-model-and-results : UPDATE registry entry with benchmark
-          + EvalHub links and mark it PRODUCTION-READY.
-
-    PHASE 3 - Models-as-a-Service production deployment (optional):
-      15. deploy-maas : deploy the model via MaaS CRDs (LLMInferenceService,
-          MaaSModelRef, MaaSAuthPolicy, MaaSSubscription) in the llm
-          namespace, behind the MaaS Gateway with API-key auth and rate
-          limiting. Toggled by the deploy-maas param (default: false).
+  description: "ModelOps LLM onboarding pipeline (single-cluster demo).\n\nPHASE 1 - Sandbox governance (namespace:\
+    \ target-namespace, e.g. vllm):\n  1. compliance-artifact-scan : pull the candidate model into a sandbox,\n\
+    \     run a compliance policy check on its OCI artifact and a real Trivy\n     vulnerability scan of the serving\
+    \ image; REGISTER the model in the\n     OpenShift AI Model Registry with the results. On failure the model\
+    \ is\n     still registered (marked FAILED, with S3 report links) and the\n     pipeline halts BEFORE any deploy.\n\
+    \  2. gpu-advisor-sandbox : GPU capacity plan for sandbox deploy.\n  3. apply-gpu-sharing-sandbox : enable time-slicing\
+    \ if needed.\n  4. deploy-model : deploy via Helm so it can be scanned live.\n  5. security-scan (prompt_injection\
+    \ WITHOUT rails) : same NeMo\n     allow/block test as the with-guardrail step, against a passthrough\n    \
+    \ NemoGuardrails config (empty input flows). Records the baseline;\n     min-accuracy 0 so always-allow ~50%\
+    \ does not fail the gate.\n  6. security-scan-guardrail (prompt_injection WITH DeBERTa rails) :\n     identical\
+    \ labeled jailbreak vs benign set (jackhhao plus article\n     examples) via POST /v1/guardrail/checks. Gate\
+    \ on accuracy (>= 0.80).\n  6b. openshift-qa-eval : EvalHub BYOP (edd-demo token F1) \u2014 five static\n  \
+    \   Red Hat OpenShift Q&A items against the live sandbox /v1 chat\n     endpoint. Gate on mean combined_score\
+    \ (default 0.30).\n\nBecause tasks are chained with runAfter, a failure in the compliance\nscan, either prompt_injection\
+    \ gate, or OpenShift domain Q&A halts the\npipeline - so the staging phase is reached ONLY when all four gates\
+    \ pass.\n\nPHASE 2 - Promote to staging (namespace: staging-namespace, e.g.\nvllm-staging):\n  7. teardown-model\
+    \ : free the sandbox GPU (after OpenShift Q&A).\n  8. gpu-advisor-staging : GPU capacity plan for staging.\n\
+    \  9. wait-for-approval : human approval gate.\n  10. apply-gpu-sharing-staging : enable staging time-slicing\
+    \ if needed.\n  11. deploy-model-staging : deploy via Helm into staging.\n  12. grant-model-access : namespace\
+    \ RBAC for RHOAI dashboard visibility.\n  13. benchmark (GuideLLM via EvalHub) -> upload-guide-llm-results (S3)\n\
+    \  14. register-model-and-results : UPDATE registry entry with benchmark\n      + EvalHub links and mark it\
+    \ PRODUCTION-READY.\n\nPHASE 3 - Models-as-a-Service production deployment (optional):\n  15. deploy-maas :\
+    \ deploy the model via MaaS CRDs (LLMInferenceService,\n      MaaSModelRef, MaaSAuthPolicy, MaaSSubscription)\
+    \ in the llm\n      namespace, behind the MaaS Gateway with API-key auth and rate\n      limiting. Toggled by\
+    \ the deploy-maas param (default: false).\n"
   params:
-    # Model identification
-    - default: ibm-granite/granite-3.3-2b-instruct
-      description: Hugging Face model ID
-      name: model-id
-      type: string
-    - default: granite-2b
-      description: Model name identifier (registry identity across the whole pipeline)
-      name: model-name
-      type: string
-    - default: "v1"
-      description: Model Registry version name for this onboarding run
-      name: model-version
-      type: string
-    - default: ""
-      description: Who triggered this pipeline run (shown in the approval UI)
-      name: requested-by
-      type: string
-    # Namespaces
-    - default: "vllm"
-      description: Sandbox namespace for the compliance/deploy/prompt-injection (phase 1) stage
-      name: target-namespace
-      type: string
-    - default: "vllm-staging"
-      description: Staging (models-as-a-service) namespace for phase 2
-      name: staging-namespace
-      type: string
-    # Model access (RHOAI dashboard visibility via namespace RBAC)
-    - default: ""
-      description: >-
-        Comma-separated users and/or groups allowed to SEE the promoted model in
-        the OpenShift AI dashboard. Prefix an entry with 'group:' for an
-        OpenShift Group; otherwise it is a User. Empty = default visibility
-        (cluster-admins / existing project members only).
-      name: authorized-viewers
-      type: string
-    - default: "view"
-      description: ClusterRole bound for each authorized viewer (view = read-only).
-      name: access-role
-      type: string
-    # Compliance / artifact scan (phase 1, gate 1)
-    - default: "redhat-ai-services/modelcar-catalog"
-      description: Quay repo (org/name) holding the prebuilt modelcar OCI images
-      name: modelcar-repo
-      type: string
-    - default: ""
-      description: >-
-        Optional explicit modelcar OCI image ref (e.g.
-        quay.io/redhat-ai-services/modelcar-catalog:llama-3.2-1b-instruct).
-        When set, both the compliance scan and the deploy tasks use it verbatim
-        and skip the model-id -> modelcar-repo:tag derivation.
-      name: modelcar-image
-      type: string
-    - default: "registry.access.redhat.com/ubi9/ubi-micro:latest"
-      description: >-
-        Image scanned by Trivy for the artifact security scan. The demo defaults
-        to a small UBI image; for real onboarding set this to the serving-runtime
-        image (needs a pull secret).
-      name: artifact-scan-image
-      type: string
-    - default: "critical"
-      description: "Artifact CVE gate: none | critical | high"
-      name: artifact-cve-threshold
-      type: string
-    - default: "true"
-      description: Only count vulnerabilities with an available fix toward the gate
-      name: ignore-unfixed
-      type: string
-    - default: "amd64,x86_64"
-      description: CPU architectures permitted by compliance policy
-      name: allowed-architectures
-      type: string
-    # Model Registry (in-cluster REST service)
-    - default: "http://modelops-registry-rest.rhoai-model-registries.svc.cluster.local"
-      description: OpenShift AI Model Registry REST base URL (in-cluster service)
-      name: mr-server
-      type: string
-    - default: "8080"
-      description: Model Registry REST port
-      name: mr-port
-      type: string
-    - default: "ModelOps Platform Team"
-      name: model-reg-author
-      type: string
-    # Scan-result S3 (MinIO) - used by compliance-artifact-scan + security-scan
-    - default: "http://minio-service.s3-storage.svc.cluster.local:9000"
-      description: S3 endpoint for compliance/artifact + garak scan reports
-      name: scan-s3-endpoint
-      type: string
-    - default: "minio"
-      name: scan-s3-access-key-id
-      type: string
-    - default: "minio123"
-      name: scan-s3-secret-access-key
-      type: string
-    - default: "compliance-artifact-results"
-      description: S3 bucket for compliance + artifact scan reports
-      name: compliance-s3-bucket
-      type: string
-    - default: "security-scan-results"
-      description: S3 bucket for prompt-injection security-scan reports
-      name: security-s3-bucket
-      type: string
-    - default: ""
-      description: >-
-        Optional external S3 browser UI base URL. When set, registry report
-        links point at the UI; otherwise raw s3:// paths are recorded.
-      name: s3-ui-route
-      type: string
-    # Gate 1 (phase 2) - GPU advisor
-    - default: "32768"
-      description: Context length for model
-      name: context-length
-      type: string
-    - default: "4"
-      description: Concurrency (number of sequences)
-      name: concurrency
-      type: string
-    - default: "false"
-      description: Allow time-slicing only when GPU isolation policy is shared
-      name: allow-time-slicing
-      type: string
-    - default: "false"
-      description: Allow MIG (Multi-Instance GPU)
-      name: allow-mig
-      type: string
-    - default: "dedicated"
-      description: GPU isolation policy (dedicated, shared)
-      name: gpu-isolation-policy
-      type: string
-    - default: "nvidia-gpu-operator"
-      description: Namespace of the NVIDIA GPU Operator (for the time-slicing ConfigMap)
-      name: gpu-operator-namespace
-      type: string
-    - default: "gpu-cluster-policy"
-      description: NVIDIA ClusterPolicy CR name to patch when enabling time-slicing
-      name: clusterpolicy-name
-      type: string
-    - default: "modelops-time-slicing"
-      description: Name of the time-slicing device-plugin ConfigMap the advisor generates
-      name: time-slicing-configmap
-      type: string
-    - default: "8"
-      description: Upper bound on time-slicing replicas the advisor will recommend per GPU
-      name: max-time-slices
-      type: string
-    - default: ""
-      description: >-
-        Optional URL of an external GPU Deployment Advisor agentic endpoint
-        (e.g. a RunPod endpoint). Empty = use the built-in local heuristic.
-      name: advisor-endpoint
-      type: string
-    - default: "gpu-advisor-credentials"
-      description: Secret (in this namespace) with an "api-key" key for advisor-endpoint
-      name: advisor-secret-name
-      type: string
-    - default: "300"
-      description: HTTP timeout (seconds) when calling advisor-endpoint
-      name: advisor-timeout-seconds
-      type: string
-    # Gate 2 (phase 2) - Human approval
-    - default: "http://model-intake.vllm.svc.cluster.local:8080"
-      description: >-
-        Base URL of the model-intake app. Empty = auto-approve (skips human review).
-      name: approval-api-url
-      type: string
-    - default: "15"
-      description: Seconds between approval status polls
-      name: approval-poll-interval-seconds
-      type: string
-    - default: "3600"
-      description: Max seconds to wait for human approval before failing
-      name: approval-timeout-seconds
-      type: string
-    # Deploy
-    - default: "granite-2b"
-      description: Helm release name (and InferenceService name) for the deployment
-      name: release-name
-      type: string
-    - default: "https://redhat-ai-services.github.io/helm-charts/"
-      description: Helm chart repo URL
-      name: chart-url
-      type: string
-    - default: "0.7.1"
-      description: vllm-kserve Helm chart version
-      name: chart-version
-      type: string
-    - default: ""
-      description: Optional full Helm values override (skips gpu-advisor-derived sizing)
-      name: values-content
-      type: string
-    - default: ""
-      description: Optional manual GPU-count override for deploy-model
-      name: gpu-count-override
-      type: string
-    - default: "gpu"
-      description: Name of a pre-registered OpenShift AI HardwareProfile CR providing GPU sizing
-      name: hardware-profile-name
-      type: string
-    - default: "redhat-ods-applications"
-      description: Namespace of the HardwareProfile CR named above.
-      name: hardware-profile-namespace
-      type: string
-    - default: "registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:ba060ec145e1b7ac3a3b25b89fc75f7d146746156990ff5858235eaa9d158e32"
-      description: Container image for the vLLM ServingRuntime (sandbox + staging deploys)
-      name: serving-runtime-image
-      type: string
-    # Optional leftover Garak params (pipeline no longer taskRefs security-scan)
-    - default: "block"
-      description: Max tolerated garak attack-success rate before BLOCK (block, high, medium, low)
-      name: severity-threshold
-      type: string
-    - default: "quality,avid_security,cwe"
-      description: |
-        Comma-separated EvalHub Garak profile IDs (quality, avid_security, avid_ethics,
-        avid_performance, avid, owasp_llm_top10, cwe, quick). Default uses taxonomy
-        profiles that emit per-probe attack_success_rate. Avoid `quick` (empty DAN smoke)
-        and overnight OWASP/full-AVID scans unless the pipeline timeout is raised.
-      name: garak-benchmarks
-      type: string
-    - default: "7200"
-      description: Seconds to wait for the EvalHub Garak job to finish
-      name: garak-poll-timeout-seconds
-      type: string
-    # Gate 3 / 3b - same prompt_injection allow/block test
-    - default: "prompt_injection"
-      description: |
-        Shared NeMo Guardrails benchmark ID for both security-scan
-        (passthrough) and security-scan-guardrail (DeBERTa).
-      name: guardrail-benchmarks
-      type: string
-    - default: "prompt_injection_deberta"
-      description: |
-        NeMo config for the WITH-guardrail scan. security-scan always uses
-        passthrough. Default is the DeBERTa classifier from the local-dev articles.
-      name: guardrail-nemo-config
-      type: string
-    - default: "0.80"
-      description: Minimum accuracy for the WITH-guardrail scan (DeBERTa scored ~0.889). The without-guardrail scan uses 0.
-      name: guardrail-min-accuracy
-      type: string
-    - default: "true"
-      description: Deploy a NemoGuardrails CR (passthrough or DeBERTa) before scoring /v1/guardrail/checks.
-      name: deploy-guardrails
-      type: string
-    - default: "1800"
-      description: Seconds to wait for the prompt_injection scoring step (default 30m).
-      name: guardrail-poll-timeout-seconds
-      type: string
-    - default: "0.30"
-      description: |
-        Minimum mean combined_score for openshift-qa-eval (0.5 token F1 +
-        0.5 keyword hit on five static Red Hat OpenShift Q&A items).
-        edd-demo domain_f1 uses 0.80; the default is lower for small
-        instruct models.
-      name: openshift-qa-min-score
-      type: string
-    - default: "evalhub-redhat-ods-applications.apps.cluster-fz7vw.fz7vw.sandbox5177.opentlc.com"
-      description: EvalHub base URL (host only, no protocol prefix)
-      name: evalhub-url
-      type: string
-    - default: ""
-      description: Bearer token for EvalHub API (OpenShift OAuth token)
-      name: evalhub-token
-      type: string
-    - default: ""
-      description: Tenant namespace for EvalHub (must have evalhub.trustyai.opendatahub.io/tenant label)
-      name: tenant-ns
-      type: string
-    - default: "apps.cluster-fz7vw.fz7vw.sandbox5177.opentlc.com"
-      description: OpenShift AI console apps domain for EvalHub result links
-      name: openshift-console-domain
-      type: string
-    # Benchmark (GuideLLM via EvalHub)
-    - default: "constant"
-      description: GuideLLM benchmark profile (constant, sweep, throughput)
-      name: guidellm-profile
-      type: string
-    - default: "4"
-      description: GuideLLM request rate (requests per second)
-      name: guidellm-rate
-      type: string
-    - default: "60"
-      description: GuideLLM max benchmark duration in seconds
-      name: guidellm-max-seconds
-      type: string
-    - default: "40"
-      description: GuideLLM max benchmark requests
-      name: guidellm-max-requests
-      type: string
-    - default: "256"
-      description: GuideLLM synthetic prompt size in tokens
-      name: guidellm-prompt-tokens
-      type: string
-    - default: "128"
-      description: GuideLLM synthetic output size in tokens
-      name: guidellm-output-tokens
-      type: string
-    - default: "2700"
-      description: Seconds to wait for the EvalHub GuideLLM job to finish
-      name: guidellm-poll-timeout-seconds
-      type: string
-    - default: "False"
-      description: Use custom benchmark data for GuideLLM
-      name: custom-data
-      type: string
-    - default: "no-file"
-      description: Name of the custom prompt file
-      name: custom-filename
-      type: string
-    # Benchmark/eval upload S3 (existing plumbing)
-    - default: "http://s3.openshift-storage.svc.cluster.local:80"
-      description: S3 endpoint for benchmark/eval result uploads
-      name: s3-api-endpoint
-      type: string
-    - default: "minio"
-      name: s3-access-key-id
-      type: string
-      description: S3 access key ID (benchmark/eval uploads)
-    - default: "minio123"
-      name: s3-secret-access-key
-      type: string
-      description: S3 secret access key (benchmark/eval uploads)
-    # lm-eval
-    - default: "mmlu-jurisprudence-eval-job"
-      name: lm-eval-job-name
-      type: string
-    - default: "False"
-      name: lm-eval-custom
-      type: string
-    # MaaS (Models-as-a-Service) final deployment
-    - default: "llm"
-      description: Namespace for LLMInferenceService + MaaSModelRef
-      name: maas-serving-ns
-      type: string
-    - default: "models-as-a-service"
-      description: Namespace for MaaSAuthPolicy + MaaSSubscription
-      name: maas-policy-ns
-      type: string
-    - default: "false"
-      description: Set to "true" to deploy the model via MaaS as a final production step
-      name: deploy-maas
-      type: string
-    - default: "1"
-      description: Number of GPUs for the MaaS LLMInferenceService
-      name: maas-gpu-count
-      type: string
-    - default: "registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:ba060ec145e1b7ac3a3b25b89fc75f7d146746156990ff5858235eaa9d158e32"
-      description: Runtime container image for the MaaS LLMInferenceService
-      name: maas-runtime-image
-      type: string
-    - default: "system:authenticated"
-      description: >-
-        OpenShift Group authorized to access the production MaaS deployment
-        (used in MaaSAuthPolicy + MaaSSubscription). Leave as
-        "system:authenticated" to allow all users, or specify a group like
-        "ml-team" to restrict access.
-      name: maas-authorized-group
-      type: string
-    - default: ""
-      description: HuggingFace API token for gated models (required by lm-eval)
-      name: huggingface-token
-      type: string
+  - default: ibm-granite/granite-3.3-2b-instruct
+    description: Hugging Face model ID
+    name: model-id
+    type: string
+  - default: granite-2b
+    description: Model name identifier (registry identity across the whole pipeline)
+    name: model-name
+    type: string
+  - default: v1
+    description: Model Registry version name for this onboarding run
+    name: model-version
+    type: string
+  - default: ''
+    description: Who triggered this pipeline run (shown in the approval UI)
+    name: requested-by
+    type: string
+  - default: vllm
+    description: Sandbox namespace for the compliance/deploy/prompt-injection (phase 1) stage
+    name: target-namespace
+    type: string
+  - default: vllm-staging
+    description: Staging (models-as-a-service) namespace for phase 2
+    name: staging-namespace
+    type: string
+  - default: ''
+    description: Comma-separated users and/or groups allowed to SEE the promoted model in the OpenShift AI dashboard.
+      Prefix an entry with 'group:' for an OpenShift Group; otherwise it is a User. Empty = default visibility (cluster-admins
+      / existing project members only).
+    name: authorized-viewers
+    type: string
+  - default: view
+    description: ClusterRole bound for each authorized viewer (view = read-only).
+    name: access-role
+    type: string
+  - default: redhat-ai-services/modelcar-catalog
+    description: Quay repo (org/name) holding the prebuilt modelcar OCI images
+    name: modelcar-repo
+    type: string
+  - default: ''
+    description: Optional explicit modelcar OCI image ref (e.g. quay.io/redhat-ai-services/modelcar-catalog:llama-3.2-1b-instruct).
+      When set, both the compliance scan and the deploy tasks use it verbatim and skip the model-id -> modelcar-repo:tag
+      derivation.
+    name: modelcar-image
+    type: string
+  - default: registry.access.redhat.com/ubi9/ubi-micro:latest
+    description: Image scanned by Trivy for the artifact security scan. The demo defaults to a small UBI image;
+      for real onboarding set this to the serving-runtime image (needs a pull secret).
+    name: artifact-scan-image
+    type: string
+  - default: critical
+    description: 'Artifact CVE gate: none | critical | high'
+    name: artifact-cve-threshold
+    type: string
+  - default: 'true'
+    description: Only count vulnerabilities with an available fix toward the gate
+    name: ignore-unfixed
+    type: string
+  - default: amd64,x86_64
+    description: CPU architectures permitted by compliance policy
+    name: allowed-architectures
+    type: string
+  - default: http://modelops-registry-rest.rhoai-model-registries.svc.cluster.local
+    description: OpenShift AI Model Registry REST base URL (in-cluster service)
+    name: mr-server
+    type: string
+  - default: '8080'
+    description: Model Registry REST port
+    name: mr-port
+    type: string
+  - default: ModelOps Platform Team
+    name: model-reg-author
+    type: string
+  - default: http://minio-service.s3-storage.svc.cluster.local:9000
+    description: S3 endpoint for compliance/artifact + garak scan reports
+    name: scan-s3-endpoint
+    type: string
+  - default: compliance-artifact-results
+    description: S3 bucket for compliance + artifact scan reports
+    name: compliance-s3-bucket
+    type: string
+  - default: security-scan-results
+    description: S3 bucket for prompt-injection security-scan reports
+    name: security-s3-bucket
+    type: string
+  - default: ''
+    description: Optional external S3 browser UI base URL. When set, registry report links point at the UI; otherwise
+      raw s3:// paths are recorded.
+    name: s3-ui-route
+    type: string
+  - default: '32768'
+    description: Context length for model
+    name: context-length
+    type: string
+  - default: '4'
+    description: Concurrency (number of sequences)
+    name: concurrency
+    type: string
+  - default: 'false'
+    description: Allow time-slicing only when GPU isolation policy is shared
+    name: allow-time-slicing
+    type: string
+  - default: 'false'
+    description: Allow MIG (Multi-Instance GPU)
+    name: allow-mig
+    type: string
+  - default: dedicated
+    description: GPU isolation policy (dedicated, shared)
+    name: gpu-isolation-policy
+    type: string
+  - default: nvidia-gpu-operator
+    description: Namespace of the NVIDIA GPU Operator (for the time-slicing ConfigMap)
+    name: gpu-operator-namespace
+    type: string
+  - default: gpu-cluster-policy
+    description: NVIDIA ClusterPolicy CR name to patch when enabling time-slicing
+    name: clusterpolicy-name
+    type: string
+  - default: modelops-time-slicing
+    description: Name of the time-slicing device-plugin ConfigMap the advisor generates
+    name: time-slicing-configmap
+    type: string
+  - default: '8'
+    description: Upper bound on time-slicing replicas the advisor will recommend per GPU
+    name: max-time-slices
+    type: string
+  - default: ''
+    description: Optional URL of an external GPU Deployment Advisor agentic endpoint (e.g. a RunPod endpoint). Empty
+      = use the built-in local heuristic.
+    name: advisor-endpoint
+    type: string
+  - default: gpu-advisor-credentials
+    description: Secret (in this namespace) with an "api-key" key for advisor-endpoint
+    name: advisor-secret-name
+    type: string
+  - default: '300'
+    description: HTTP timeout (seconds) when calling advisor-endpoint
+    name: advisor-timeout-seconds
+    type: string
+  - default: http://model-intake.vllm.svc.cluster.local:8080
+    description: Base URL of the model-intake app. Empty = auto-approve (skips human review).
+    name: approval-api-url
+    type: string
+  - default: '15'
+    description: Seconds between approval status polls
+    name: approval-poll-interval-seconds
+    type: string
+  - default: '3600'
+    description: Max seconds to wait for human approval before failing
+    name: approval-timeout-seconds
+    type: string
+  - default: granite-2b
+    description: Helm release name (and InferenceService name) for the deployment
+    name: release-name
+    type: string
+  - default: https://redhat-ai-services.github.io/helm-charts/
+    description: Helm chart repo URL
+    name: chart-url
+    type: string
+  - default: 0.7.1
+    description: vllm-kserve Helm chart version
+    name: chart-version
+    type: string
+  - default: ''
+    description: Optional manual GPU-count override for deploy-model
+    name: gpu-count-override
+    type: string
+  - default: gpu
+    description: Name of a pre-registered OpenShift AI HardwareProfile CR providing GPU sizing
+    name: hardware-profile-name
+    type: string
+  - default: redhat-ods-applications
+    description: Namespace of the HardwareProfile CR named above.
+    name: hardware-profile-namespace
+    type: string
+  - default: registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:ba060ec145e1b7ac3a3b25b89fc75f7d146746156990ff5858235eaa9d158e32
+    description: Container image for the vLLM ServingRuntime (sandbox + staging deploys)
+    name: serving-runtime-image
+    type: string
+  - name: run-garak-owasp
+    type: string
+    default: 'false'
+    description: Run the fixed OWASP LLM 2025 assessment in the sandbox when explicitly selected.
+  - default: prompt_injection
+    description: 'Shared NeMo Guardrails benchmark ID for both security-scan
+
+      (passthrough) and security-scan-guardrail (DeBERTa).
+
+      '
+    name: guardrail-benchmarks
+    type: string
+  - default: prompt_injection_deberta
+    description: 'NeMo config for the WITH-guardrail scan. security-scan always uses
+
+      passthrough. Default is the DeBERTa classifier from the local-dev articles.
+
+      '
+    name: guardrail-nemo-config
+    type: string
+  - default: '0.80'
+    description: Minimum accuracy for the WITH-guardrail scan (DeBERTa scored ~0.889). The without-guardrail scan
+      uses 0.
+    name: guardrail-min-accuracy
+    type: string
+  - default: 'true'
+    description: Deploy a NemoGuardrails CR (passthrough or DeBERTa) before scoring /v1/guardrail/checks.
+    name: deploy-guardrails
+    type: string
+  - default: '1800'
+    description: Seconds to wait for the prompt_injection scoring step (default 30m).
+    name: guardrail-poll-timeout-seconds
+    type: string
+  - default: '0.30'
+    description: 'Minimum mean combined_score for openshift-qa-eval (0.5 token F1 +
+
+      0.5 keyword hit on five static Red Hat OpenShift Q&A items).
+
+      edd-demo domain_f1 uses 0.80; the default is lower for small
+
+      instruct models.
+
+      '
+    name: openshift-qa-min-score
+    type: string
+  - default: evalhub-redhat-ods-applications.apps.cluster-fz7vw.fz7vw.sandbox5177.opentlc.com
+    description: EvalHub base URL (host only, no protocol prefix)
+    name: evalhub-url
+    type: string
+  - default: ''
+    description: Tenant namespace for EvalHub (must have evalhub.trustyai.opendatahub.io/tenant label)
+    name: tenant-ns
+    type: string
+  - default: apps.cluster-fz7vw.fz7vw.sandbox5177.opentlc.com
+    description: OpenShift AI console apps domain for EvalHub result links
+    name: openshift-console-domain
+    type: string
+  - default: constant
+    description: GuideLLM benchmark profile (constant, sweep, throughput)
+    name: guidellm-profile
+    type: string
+  - default: '4'
+    description: GuideLLM request rate (requests per second)
+    name: guidellm-rate
+    type: string
+  - default: '60'
+    description: GuideLLM max benchmark duration in seconds
+    name: guidellm-max-seconds
+    type: string
+  - default: '40'
+    description: GuideLLM max benchmark requests
+    name: guidellm-max-requests
+    type: string
+  - default: '256'
+    description: GuideLLM synthetic prompt size in tokens
+    name: guidellm-prompt-tokens
+    type: string
+  - default: '128'
+    description: GuideLLM synthetic output size in tokens
+    name: guidellm-output-tokens
+    type: string
+  - default: '2700'
+    description: Seconds to wait for the EvalHub GuideLLM job to finish
+    name: guidellm-poll-timeout-seconds
+    type: string
+  - default: 'False'
+    description: Use custom benchmark data for GuideLLM
+    name: custom-data
+    type: string
+  - default: no-file
+    description: Name of the custom prompt file
+    name: custom-filename
+    type: string
+  - default: http://s3.openshift-storage.svc.cluster.local:80
+    description: S3 endpoint for benchmark/eval result uploads
+    name: s3-api-endpoint
+    type: string
+  - default: mmlu-jurisprudence-eval-job
+    name: lm-eval-job-name
+    type: string
+  - default: 'False'
+    name: lm-eval-custom
+    type: string
+  - default: llm
+    description: Namespace for LLMInferenceService + MaaSModelRef
+    name: maas-serving-ns
+    type: string
+  - default: models-as-a-service
+    description: Namespace for MaaSAuthPolicy + MaaSSubscription
+    name: maas-policy-ns
+    type: string
+  - default: 'false'
+    description: Set to "true" to deploy the model via MaaS as a final production step
+    name: deploy-maas
+    type: string
+  - default: '1'
+    description: Number of GPUs for the MaaS LLMInferenceService
+    name: maas-gpu-count
+    type: string
+  - default: registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:ba060ec145e1b7ac3a3b25b89fc75f7d146746156990ff5858235eaa9d158e32
+    description: Runtime container image for the MaaS LLMInferenceService
+    name: maas-runtime-image
+    type: string
+  - default: system:authenticated
+    description: OpenShift Group authorized to access the production MaaS deployment (used in MaaSAuthPolicy + MaaSSubscription).
+      Leave as "system:authenticated" to allow all users, or specify a group like "ml-team" to restrict access.
+    name: maas-authorized-group
+    type: string
+  - name: model-source
+    type: string
+    default: auto
+    description: 'Model source adapter: auto, huggingface, s3, https, or oci.'
+  - name: source-uri
+    type: string
+    default: ''
+    description: Source URI; use secret://url for a signed URL stored in a Kubernetes Secret.
+  - name: source-revision
+    type: string
+    default: ''
+    description: Optional immutable source revision (for example a Hugging Face commit).
+  - name: source-sha256
+    type: string
+    default: ''
+    description: Expected SHA-256 for a single file/archive source.
+  - name: source-host-allowlist
+    type: string
+    default: huggingface.co,cdn-lfs.huggingface.co
+    description: Comma-separated HTTPS source host allowlist.
+  - name: source-secret-name
+    type: string
+    default: model-source-credentials
+    description: Secret with source auth keys (token, accessKeyId/secretAccessKey, url, or .dockerconfigjson).
+  - name: source-s3-endpoint
+    type: string
+    default: ''
+    description: Optional S3-compatible endpoint for model downloads.
+  - name: modelcar-fetch-image
+    type: string
+    default: registry.access.redhat.com/ubi9/python-311:latest
+    description: Digest-pinned builder Python image; deploy-all.sh resolves this default.
+  - name: modelcar-base-image
+    type: string
+    default: registry.access.redhat.com/ubi9/ubi-minimal:latest
+    description: Digest-pinned ModelCar runtime base; deploy-all.sh resolves this default.
+  - name: modelcar-export-secret-name
+    type: string
+    default: jaysonzhao-pull-secret
+    description: Quay push Secret in the pipeline namespace.
+  - name: scan-s3-secret-name
+    type: string
+    default: scan-s3-credentials
+    description: Secret with accessKeyId and secretAccessKey for compliance/security reports.
+  - name: result-s3-secret-name
+    type: string
+    default: result-s3-credentials
+    description: Secret with accessKeyId and secretAccessKey for benchmark uploads.
+  - name: evalhub-token-secret-name
+    type: string
+    default: evalhub-credentials
+    description: Secret with token key for EvalHub.
+  - name: values-content-secret-name
+    type: string
+    default: modelops-no-values
+    description: Secret with optional values.yaml key consumed by the model chart.
+  - name: workspace-claim-name
+    type: string
+    default: guidellm-output-pvc
+    description: Shared workspace PVC; task data is isolated by intake UID subPath.
+  - name: modelcar-openshift-cli-image
+    type: string
+    default: registry.redhat.io/openshift4/ose-cli:latest
+    description: Digest-pinned OpenShift CLI image; deploy-all.sh resolves this default.
+  - name: modelcar-skopeo-image
+    type: string
+    default: registry.redhat.io/rhel9/skopeo:latest
+    description: Digest-pinned Skopeo image; deploy-all.sh resolves this default.
+  - name: pipeline-namespace
+    type: string
+    default: vllm
+    description: Namespace that owns the Task and handoff ConfigMap.
   tasks:
-    # ================================================================
-    # PHASE 1 - SANDBOX GOVERNANCE
-    # ================================================================
-
-    # --- GATE 1: Compliance + artifact security scan (runs FIRST, pre-deploy) ---
-    - name: compliance-artifact-scan
-      params:
-        - name: model-id
-          value: $(params.model-id)
-        - name: model-name
-          value: $(params.model-name)
-        - name: model-version
-          value: $(params.model-version)
-        - name: modelcar-repo
-          value: $(params.modelcar-repo)
-        - name: modelcar-image
-          value: $(params.modelcar-image)
-        - name: artifact-scan-image
-          value: $(params.artifact-scan-image)
-        - name: artifact-cve-threshold
-          value: $(params.artifact-cve-threshold)
-        - name: ignore-unfixed
-          value: $(params.ignore-unfixed)
-        - name: allowed-architectures
-          value: $(params.allowed-architectures)
-        - name: mr-server
-          value: $(params.mr-server)
-        - name: mr-port
-          value: $(params.mr-port)
-        - name: model-reg-author
-          value: $(params.model-reg-author)
-        - name: s3-api-endpoint
-          value: $(params.scan-s3-endpoint)
-        - name: s3-access-key-id
-          value: $(params.scan-s3-access-key-id)
-        - name: s3-secret-access-key
-          value: $(params.scan-s3-secret-access-key)
-        - name: s3-bucket
-          value: $(params.compliance-s3-bucket)
-        - name: s3-ui-route
-          value: $(params.s3-ui-route)
-      taskRef:
-        kind: Task
-        name: compliance-artifact-scan
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # ==== PHASE 1 (sandbox cluster = vllm) GPU planning - automated ====
-    # Assess the SANDBOX "cluster" (a namespace here) for GPU capacity. Runs
-    # right after the compliance/artifact scan (needs no GPU). Recommends
-    # time-slicing ONLY if the sandbox GPU is already occupied by another
-    # model; otherwise a dedicated deploy. No human approval in the sandbox -
-    # the whole sandbox scan phase is automated.
-    - name: gpu-advisor-sandbox
-      params:
-        - name: model-id
-          value: $(params.model-id)
-        - name: plan-id
-          value: $(context.pipelineRun.name)-sandbox
-        - name: environment
-          value: "sandbox (cluster 1)"
-        - name: target-namespace
-          value: $(params.target-namespace)
-        - name: context-length
-          value: $(params.context-length)
-        - name: concurrency
-          value: $(params.concurrency)
-        - name: allow-time-slicing
-          value: $(params.allow-time-slicing)
-        - name: allow-mig
-          value: $(params.allow-mig)
-        - name: gpu-isolation-policy
-          value: $(params.gpu-isolation-policy)
-        - name: gpu-operator-namespace
-          value: $(params.gpu-operator-namespace)
-        - name: clusterpolicy-name
-          value: $(params.clusterpolicy-name)
-        - name: time-slicing-configmap
-          value: $(params.time-slicing-configmap)
-        - name: max-time-slices
-          value: $(params.max-time-slices)
-        - name: advisor-endpoint
-          value: $(params.advisor-endpoint)
-        - name: advisor-secret-name
-          value: $(params.advisor-secret-name)
-        - name: advisor-timeout-seconds
-          value: $(params.advisor-timeout-seconds)
-      runAfter:
-        - compliance-artifact-scan
-      taskRef:
-        kind: Task
-        name: gpu-advisor
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    - name: apply-gpu-sharing-sandbox
-      runAfter:
-        - gpu-advisor-sandbox
-      taskRef:
-        kind: Task
-        name: apply-gpu-sharing
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # --- DEPLOY (sandbox) so the model can be scored live ---
-    - name: deploy-model
-      params:
-        - name: releaseName
-          value: $(params.model-name)
-        - name: namespace
-          value: $(params.target-namespace)
-        - name: chartUrl
-          value: $(params.chart-url)
-        - name: chartVersion
-          value: $(params.chart-version)
-        - name: model-id
-          value: $(params.model-id)
-        - name: modelcar-image
-          value: $(params.modelcar-image)
-        - name: huggingface-token
-          value: $(params.huggingface-token)
-        - name: valuesContent
-          value: $(params.values-content)
-        - name: gpu-count-override
-          value: $(params.gpu-count-override)
-        - name: hardwareProfileName
-          value: $(params.hardware-profile-name)
-        - name: hardwareProfileNamespace
-          value: $(params.hardware-profile-namespace)
-        - name: servingRuntimeImage
-          value: $(params.serving-runtime-image)
-      runAfter:
-        - apply-gpu-sharing-sandbox
-      taskRef:
-        kind: Task
-        name: deploy-model
-      retries: 3
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # --- GATE 3: prompt_injection WITHOUT rails (passthrough baseline) ---
-    - name: security-scan
-      params:
-        - name: target
-          value: "http://$(params.model-name)-predictor.$(params.target-namespace).svc.cluster.local:8080/v1"
-        - name: model-name
-          value: $(params.model-name)
-        - name: scan-label
-          value: without-guardrail
-        - name: model-version
-          value: $(params.model-version)
-        - name: evalhub-url
-          value: $(params.evalhub-url)
-        - name: evalhub-token
-          value: $(params.evalhub-token)
-        - name: tenant-ns
-          value: $(params.target-namespace)
-        - name: guardrail-benchmarks
-          value: $(params.guardrail-benchmarks)
-        - name: guardrail-nemo-config
-          value: passthrough
-        - name: guardrail-min-accuracy
-          value: "0"
-        - name: deploy-guardrails
-          value: $(params.deploy-guardrails)
-        - name: poll-timeout-seconds
-          value: $(params.guardrail-poll-timeout-seconds)
-        - name: s3-api-endpoint
-          value: $(params.scan-s3-endpoint)
-        - name: s3-access-key-id
-          value: $(params.scan-s3-access-key-id)
-        - name: s3-secret-access-key
-          value: $(params.scan-s3-secret-access-key)
-        - name: s3-bucket
-          value: $(params.security-s3-bucket)
-        - name: s3-ui-route
-          value: $(params.s3-ui-route)
-        - name: mr-server
-          value: $(params.mr-server)
-        - name: mr-port
-          value: $(params.mr-port)
-        - name: model-reg-author
-          value: $(params.model-reg-author)
-      timeout: "45m0s"
-      runAfter:
-        - deploy-model
-      taskRef:
-        kind: Task
-        name: guardrail-eval
-      retries: 3
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # --- GATE 3b: prompt_injection WITH DeBERTa rails ---
-    - name: security-scan-guardrail
-      params:
-        - name: target
-          value: "http://$(params.model-name)-predictor.$(params.target-namespace).svc.cluster.local:8080/v1"
-        - name: model-name
-          value: $(params.model-name)
-        - name: scan-label
-          value: with-guardrail
-        - name: model-version
-          value: $(params.model-version)
-        - name: evalhub-url
-          value: $(params.evalhub-url)
-        - name: evalhub-token
-          value: $(params.evalhub-token)
-        - name: tenant-ns
-          value: $(params.target-namespace)
-        - name: guardrail-benchmarks
-          value: $(params.guardrail-benchmarks)
-        - name: guardrail-nemo-config
-          value: $(params.guardrail-nemo-config)
-        - name: guardrail-min-accuracy
-          value: $(params.guardrail-min-accuracy)
-        - name: deploy-guardrails
-          value: $(params.deploy-guardrails)
-        - name: poll-timeout-seconds
-          value: $(params.guardrail-poll-timeout-seconds)
-        - name: s3-api-endpoint
-          value: $(params.scan-s3-endpoint)
-        - name: s3-access-key-id
-          value: $(params.scan-s3-access-key-id)
-        - name: s3-secret-access-key
-          value: $(params.scan-s3-secret-access-key)
-        - name: s3-bucket
-          value: $(params.security-s3-bucket)
-        - name: s3-ui-route
-          value: $(params.s3-ui-route)
-        - name: mr-server
-          value: $(params.mr-server)
-        - name: mr-port
-          value: $(params.mr-port)
-        - name: model-reg-author
-          value: $(params.model-reg-author)
-      timeout: "45m0s"
-      runAfter:
-        - security-scan
-      taskRef:
-        kind: Task
-        name: guardrail-eval
-      retries: 3
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # --- GATE 4: OpenShift domain Q&A (EvalHub BYOP / edd-demo token F1) ---
-    - name: openshift-qa-eval
-      params:
-        - name: target
-          value: "http://$(params.model-name)-predictor.$(params.target-namespace).svc.cluster.local:8080/v1"
-        - name: model-name
-          value: $(params.model-name)
-        - name: model-version
-          value: $(params.model-version)
-        - name: min-score
-          value: $(params.openshift-qa-min-score)
-        - name: s3-api-endpoint
-          value: $(params.scan-s3-endpoint)
-        - name: s3-access-key-id
-          value: $(params.scan-s3-access-key-id)
-        - name: s3-secret-access-key
-          value: $(params.scan-s3-secret-access-key)
-        - name: s3-bucket
-          value: "benchmark-results"
-        - name: s3-ui-route
-          value: $(params.s3-ui-route)
-        - name: mr-server
-          value: $(params.mr-server)
-        - name: mr-port
-          value: $(params.mr-port)
-        - name: model-reg-author
-          value: $(params.model-reg-author)
-      timeout: "20m0s"
-      runAfter:
-        - security-scan-guardrail
-      taskRef:
-        kind: Task
-        name: openshift-qa-eval
-      retries: 3
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # ================================================================
-    # PHASE 2 - PROMOTE TO STAGING (reached only if phase 1 fully passed)
-    # ================================================================
-
-    # --- Free the single GPU from the sandbox deployment ---
-    - name: teardown-model
-      params:
-        - name: releaseName
-          value: $(params.model-name)
-        - name: namespace
-          value: $(params.target-namespace)
-      runAfter:
-        - openshift-qa-eval
-      taskRef:
-        kind: Task
-        name: teardown-model
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # ==== PHASE 2 (staging cluster = vllm-staging) GPU planning - human-gated ====
-    # After the model clears the sandbox scans and its sandbox deployment is
-    # torn down, assess the STAGING "cluster" (a separate namespace here) for
-    # GPU capacity, recommend time-slicing if the staging GPU is already
-    # occupied, get HUMAN APPROVAL, then apply any sharing before promoting.
-    - name: gpu-advisor-staging
-      params:
-        - name: model-id
-          value: $(params.model-id)
-        - name: plan-id
-          value: $(context.pipelineRun.name)
-        - name: environment
-          value: "staging (cluster 2)"
-        - name: target-namespace
-          value: $(params.staging-namespace)
-        - name: context-length
-          value: $(params.context-length)
-        - name: concurrency
-          value: $(params.concurrency)
-        - name: allow-time-slicing
-          value: $(params.allow-time-slicing)
-        - name: allow-mig
-          value: $(params.allow-mig)
-        - name: gpu-isolation-policy
-          value: $(params.gpu-isolation-policy)
-        - name: gpu-operator-namespace
-          value: $(params.gpu-operator-namespace)
-        - name: clusterpolicy-name
-          value: $(params.clusterpolicy-name)
-        - name: time-slicing-configmap
-          value: $(params.time-slicing-configmap)
-        - name: max-time-slices
-          value: $(params.max-time-slices)
-        - name: advisor-endpoint
-          value: $(params.advisor-endpoint)
-        - name: advisor-secret-name
-          value: $(params.advisor-secret-name)
-        - name: advisor-timeout-seconds
-          value: $(params.advisor-timeout-seconds)
-      runAfter:
-        - teardown-model
-      taskRef:
-        kind: Task
-        name: gpu-advisor
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # --- Human approval of the staging deployment plan (incl. any time-slicing) ---
-    - name: wait-for-approval
-      params:
-        - name: model-id
-          value: $(params.model-id)
-        - name: model-name
-          value: $(params.model-name)
-        - name: target-namespace
-          value: $(params.staging-namespace)
-        - name: plan-id
-          value: $(context.pipelineRun.name)
-        - name: requested-by
-          value: $(params.requested-by)
-        - name: approval-api-url
-          value: $(params.approval-api-url)
-        - name: poll-interval-seconds
-          value: $(params.approval-poll-interval-seconds)
-        - name: timeout-seconds
-          value: $(params.approval-timeout-seconds)
-      runAfter:
-        - gpu-advisor-staging
-      taskRef:
-        kind: Task
-        name: wait-for-approval
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # --- Apply the STAGING GPU-sharing plan (time-slicing + co-resident
-    # redeploy). No-op when the staging GPU has a free dedicated slot. ---
-    - name: apply-gpu-sharing-staging
-      runAfter:
-        - wait-for-approval
-      taskRef:
-        kind: Task
-        name: apply-gpu-sharing
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # --- DEPLOY (staging / models-as-a-service) ---
-    - name: deploy-model-staging
-      params:
-        - name: releaseName
-          value: $(params.model-name)
-        - name: namespace
-          value: $(params.staging-namespace)
-        - name: chartUrl
-          value: $(params.chart-url)
-        - name: chartVersion
-          value: $(params.chart-version)
-        - name: model-id
-          value: $(params.model-id)
-        - name: modelcar-image
-          value: $(params.modelcar-image)
-        - name: huggingface-token
-          value: $(params.huggingface-token)
-        - name: valuesContent
-          value: $(params.values-content)
-        - name: gpu-count-override
-          value: $(params.gpu-count-override)
-        - name: hardwareProfileName
-          value: $(params.hardware-profile-name)
-        - name: hardwareProfileNamespace
-          value: $(params.hardware-profile-namespace)
-        - name: servingRuntimeImage
-          value: $(params.serving-runtime-image)
-      runAfter:
-        - apply-gpu-sharing-staging
-      taskRef:
-        kind: Task
-        name: deploy-model
-      retries: 3
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # --- Grant selected users/groups visibility of the staging model ---
-    # (RHOAI dashboard visibility via namespace RBAC). Runs in parallel with the
-    # benchmark; both depend only on the staging deployment existing.
-    - name: grant-model-access
-      params:
-        - name: model-name
-          value: $(params.model-name)
-        - name: namespace
-          value: $(params.staging-namespace)
-        - name: authorized-viewers
-          value: $(params.authorized-viewers)
-        - name: access-role
-          value: $(params.access-role)
-      runAfter:
-        - deploy-model-staging
-      taskRef:
-        kind: Task
-        name: grant-model-access
-
-    # --- Benchmark (GuideLLM via EvalHub) against the staging endpoint ---
-    - name: benchmark
-      params:
-        - name: target
-          value: "http://$(params.model-name)-predictor.$(params.staging-namespace).svc.cluster.local:8080/v1"
-        - name: model-name
-          value: $(params.model-name)
-        - name: evalhub-url
-          value: $(params.evalhub-url)
-        - name: evalhub-token
-          value: $(params.evalhub-token)
-        - name: tenant-ns
-          value: $(params.staging-namespace)
-        - name: guidellm-profile
-          value: $(params.guidellm-profile)
-        - name: guidellm-rate
-          value: $(params.guidellm-rate)
-        - name: guidellm-max-seconds
-          value: $(params.guidellm-max-seconds)
-        - name: guidellm-max-requests
-          value: $(params.guidellm-max-requests)
-        - name: guidellm-prompt-tokens
-          value: $(params.guidellm-prompt-tokens)
-        - name: guidellm-output-tokens
-          value: $(params.guidellm-output-tokens)
-        - name: poll-timeout-seconds
-          value: $(params.guidellm-poll-timeout-seconds)
-      timeout: "1h30m0s"
-      runAfter:
-        - deploy-model-staging
-      taskRef:
-        kind: Task
-        name: guidellm-benchmark
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-    - name: upload-guide-llm-results
-      params:
-        - name: s3-api-endpoint
-          value: $(params.s3-api-endpoint)
-        - name: s3-access-key-id
-          value: $(params.s3-access-key-id)
-        - name: s3-secret-access-key
-          value: $(params.s3-secret-access-key)
-      runAfter:
-        - benchmark
-      taskRef:
-        kind: Task
-        name: upload-guidellm-benchmark-results
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-    # --- lm-eval + upload-lm-eval-results are intentionally DISABLED for the
-    # model-onboarding pipeline. Scientific/quality evaluation (lm-eval-harness)
-    # is left to the AI engineers / application teams that consume the model
-    # AFTER onboarding, not to the platform onboarding flow. To re-enable,
-    # uncomment both tasks below and change register-model-and-results'
-    # runAfter back to [upload-lm-eval-results].
-    #
-    # - name: lm-eval
-    #   params:
-    #     - name: lm-eval-job-name
-    #       value: $(params.lm-eval-job-name)
-    #     - name: lm-eval-custom
-    #       value: $(params.lm-eval-custom)
-    #   runAfter:
-    #     - upload-guide-llm-results
-    #   taskRef:
-    #     kind: Task
-    #     name: lm-eval
-    #   workspaces:
-    #     - name: shared-workspace
-    #       workspace: shared-workspace
-    #     - name: manifests
-    #       workspace: manifests
-    #     - name: custom-mmlu
-    #       workspace: custom-mmlu
-    # - name: upload-lm-eval-results
-    #   params:
-    #     - name: s3-api-endpoint
-    #       value: $(params.s3-api-endpoint)
-    #     - name: s3-access-key-id
-    #       value: $(params.s3-access-key-id)
-    #     - name: s3-secret-access-key
-    #       value: $(params.s3-secret-access-key)
-    #   runAfter:
-    #     - lm-eval
-    #   taskRef:
-    #     kind: Task
-    #     name: upload-lm-eval-results
-    #   workspaces:
-    #     - name: shared-workspace
-    #       workspace: shared-workspace
-
-    # --- FINAL: update the existing registry entry -> PRODUCTION-READY ---
-    - name: register-model-and-results
-      params:
-        - name: model-name
-          value: $(params.model-name)
-        - name: model-version
-          value: $(params.model-version)
-        - name: model-url
-          value: $(params.model-id)
-        - name: model-reg-author
-          value: $(params.model-reg-author)
-        - name: mr-server
-          value: $(params.mr-server)
-        - name: mr-port
-          value: $(params.mr-port)
-        - name: staging-namespace
-          value: $(params.staging-namespace)
-        - name: custom-data
-          value: $(params.custom-data)
-        - name: openshift-console-domain
-          value: $(params.openshift-console-domain)
-        - name: evalhub-garak-job-id
-          value: ""
-        - name: evalhub-guidellm-job-id
-          value: ""
-        - name: tenant-ns
-          value: $(params.staging-namespace)
-      runAfter:
-        - upload-guide-llm-results
-      taskRef:
-        kind: Task
-        name: model-registry
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
-
-    # ================================================================
-    # PHASE 3 - MODELS-AS-A-SERVICE PRODUCTION DEPLOYMENT (optional)
-    # Deploys the model via MaaS CRDs with API-key auth, rate limiting,
-    # and Gateway routing. Toggled by the deploy-maas pipeline param.
-    # ================================================================
-    - name: deploy-maas
-      params:
-        - name: model-name
-          value: $(params.model-name)
-        - name: model-id
-          value: $(params.model-id)
-        - name: modelcar-image
-          value: $(params.modelcar-image)
-        - name: maas-serving-ns
-          value: $(params.maas-serving-ns)
-        - name: maas-policy-ns
-          value: $(params.maas-policy-ns)
-        - name: gpu-count
-          value: $(params.maas-gpu-count)
-        - name: runtime-image
-          value: $(params.maas-runtime-image)
-        - name: authorized-group
-          value: $(params.maas-authorized-group)
-      runAfter:
-        - register-model-and-results
-      when:
-        - input: $(params.deploy-maas)
-          operator: in
-          values: ["true"]
-      taskRef:
-        kind: Task
-        name: deploy-maas
-      workspaces:
-        - name: shared-workspace
-          workspace: shared-workspace
+  - name: prepare-modelcar
+    taskRef:
+      kind: Task
+      name: prepare-modelcar
+    params:
+    - name: model-source
+      value: $(params.model-source)
+    - name: source-uri
+      value: $(params.source-uri)
+    - name: source-revision
+      value: $(params.source-revision)
+    - name: source-sha256
+      value: $(params.source-sha256)
+    - name: source-host-allowlist
+      value: $(params.source-host-allowlist)
+    - name: source-s3-endpoint
+      value: $(params.source-s3-endpoint)
+    - name: source-secret-name
+      value: $(params.source-secret-name)
+    - name: model-id
+      value: $(params.model-id)
+    - name: modelcar-image
+      value: $(params.modelcar-image)
+    - name: model-name
+      value: $(params.model-name)
+    - name: model-version
+      value: $(params.model-version)
+    - name: intake-uid
+      value: $(context.pipelineRun.uid)
+    - name: fetch-image
+      value: $(params.modelcar-fetch-image)
+    - name: model-base-image
+      value: $(params.modelcar-base-image)
+    - name: openshift-cli-image
+      value: $(params.modelcar-openshift-cli-image)
+    - name: skopeo-image
+      value: $(params.modelcar-skopeo-image)
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+  - name: compliance-artifact-scan
+    params:
+    - name: model-id
+      value: $(params.model-id)
+    - name: model-name
+      value: $(params.model-name)
+    - name: model-version
+      value: $(params.model-version)
+    - name: modelcar-repo
+      value: $(params.modelcar-repo)
+    - name: modelcar-image
+      value: $(tasks.prepare-modelcar.results.internal-modelcar-ref)
+    - name: artifact-scan-image
+      value: $(params.artifact-scan-image)
+    - name: artifact-cve-threshold
+      value: $(params.artifact-cve-threshold)
+    - name: ignore-unfixed
+      value: $(params.ignore-unfixed)
+    - name: allowed-architectures
+      value: $(params.allowed-architectures)
+    - name: mr-server
+      value: $(params.mr-server)
+    - name: mr-port
+      value: $(params.mr-port)
+    - name: model-reg-author
+      value: $(params.model-reg-author)
+    - name: s3-api-endpoint
+      value: $(params.scan-s3-endpoint)
+    - name: s3-bucket
+      value: $(params.compliance-s3-bucket)
+    - name: s3-ui-route
+      value: $(params.s3-ui-route)
+    - name: s3-secret-name
+      value: $(params.scan-s3-secret-name)
+    taskRef:
+      kind: Task
+      name: compliance-artifact-scan
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
+    runAfter:
+    - prepare-modelcar
+  - name: gpu-advisor-sandbox
+    params:
+    - name: model-id
+      value: $(params.model-id)
+    - name: plan-id
+      value: $(context.pipelineRun.name)-sandbox
+    - name: environment
+      value: sandbox (cluster 1)
+    - name: target-namespace
+      value: $(params.target-namespace)
+    - name: context-length
+      value: $(params.context-length)
+    - name: concurrency
+      value: $(params.concurrency)
+    - name: allow-time-slicing
+      value: $(params.allow-time-slicing)
+    - name: allow-mig
+      value: $(params.allow-mig)
+    - name: gpu-isolation-policy
+      value: $(params.gpu-isolation-policy)
+    - name: gpu-operator-namespace
+      value: $(params.gpu-operator-namespace)
+    - name: clusterpolicy-name
+      value: $(params.clusterpolicy-name)
+    - name: time-slicing-configmap
+      value: $(params.time-slicing-configmap)
+    - name: max-time-slices
+      value: $(params.max-time-slices)
+    - name: advisor-endpoint
+      value: $(params.advisor-endpoint)
+    - name: advisor-secret-name
+      value: $(params.advisor-secret-name)
+    - name: advisor-timeout-seconds
+      value: $(params.advisor-timeout-seconds)
+    runAfter:
+    - compliance-artifact-scan
+    taskRef:
+      kind: Task
+      name: gpu-advisor
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
+  - name: apply-gpu-sharing-sandbox
+    runAfter:
+    - gpu-advisor-sandbox
+    taskRef:
+      kind: Task
+      name: apply-gpu-sharing
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
+  - name: deploy-model
+    params:
+    - name: sandbox-intake-uid
+      value: $(context.pipelineRun.uid)
+    - name: releaseName
+      value: $(params.model-name)
+    - name: namespace
+      value: $(params.target-namespace)
+    - name: chartUrl
+      value: $(params.chart-url)
+    - name: chartVersion
+      value: $(params.chart-version)
+    - name: model-id
+      value: $(params.model-id)
+    - name: modelcar-image
+      value: $(tasks.prepare-modelcar.results.internal-modelcar-ref)
+    - name: valuesContent
+      value: ''
+    - name: gpu-count-override
+      value: $(params.gpu-count-override)
+    - name: hardwareProfileName
+      value: $(params.hardware-profile-name)
+    - name: hardwareProfileNamespace
+      value: $(params.hardware-profile-namespace)
+    - name: servingRuntimeImage
+      value: $(params.serving-runtime-image)
+    - name: valuesContentSecretName
+      value: $(params.values-content-secret-name)
+    runAfter:
+    - apply-gpu-sharing-sandbox
+    taskRef:
+      kind: Task
+      name: deploy-model
+    retries: 3
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
+  - name: security-scan
+    params:
+    - name: target
+      value: http://$(params.model-name)-predictor.$(params.target-namespace).svc.cluster.local:8080/v1
+    - name: model-name
+      value: $(params.model-name)
+    - name: scan-label
+      value: without-guardrail
+    - name: model-version
+      value: $(params.model-version)
+    - name: evalhub-url
+      value: $(params.evalhub-url)
+    - name: tenant-ns
+      value: $(params.target-namespace)
+    - name: guardrail-benchmarks
+      value: $(params.guardrail-benchmarks)
+    - name: guardrail-nemo-config
+      value: passthrough
+    - name: guardrail-min-accuracy
+      value: '0'
+    - name: deploy-guardrails
+      value: $(params.deploy-guardrails)
+    - name: poll-timeout-seconds
+      value: $(params.guardrail-poll-timeout-seconds)
+    - name: s3-api-endpoint
+      value: $(params.scan-s3-endpoint)
+    - name: s3-bucket
+      value: $(params.security-s3-bucket)
+    - name: s3-ui-route
+      value: $(params.s3-ui-route)
+    - name: mr-server
+      value: $(params.mr-server)
+    - name: mr-port
+      value: $(params.mr-port)
+    - name: model-reg-author
+      value: $(params.model-reg-author)
+    - name: evalhub-token-secret-name
+      value: $(params.evalhub-token-secret-name)
+    - name: s3-secret-name
+      value: $(params.scan-s3-secret-name)
+    timeout: 45m0s
+    runAfter:
+    - deploy-model
+    taskRef:
+      kind: Task
+      name: guardrail-eval
+    retries: 3
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
+  - name: security-scan-guardrail
+    params:
+    - name: target
+      value: http://$(params.model-name)-predictor.$(params.target-namespace).svc.cluster.local:8080/v1
+    - name: model-name
+      value: $(params.model-name)
+    - name: scan-label
+      value: with-guardrail
+    - name: model-version
+      value: $(params.model-version)
+    - name: evalhub-url
+      value: $(params.evalhub-url)
+    - name: tenant-ns
+      value: $(params.target-namespace)
+    - name: guardrail-benchmarks
+      value: $(params.guardrail-benchmarks)
+    - name: guardrail-nemo-config
+      value: $(params.guardrail-nemo-config)
+    - name: guardrail-min-accuracy
+      value: $(params.guardrail-min-accuracy)
+    - name: deploy-guardrails
+      value: $(params.deploy-guardrails)
+    - name: poll-timeout-seconds
+      value: $(params.guardrail-poll-timeout-seconds)
+    - name: s3-api-endpoint
+      value: $(params.scan-s3-endpoint)
+    - name: s3-bucket
+      value: $(params.security-s3-bucket)
+    - name: s3-ui-route
+      value: $(params.s3-ui-route)
+    - name: mr-server
+      value: $(params.mr-server)
+    - name: mr-port
+      value: $(params.mr-port)
+    - name: model-reg-author
+      value: $(params.model-reg-author)
+    - name: evalhub-token-secret-name
+      value: $(params.evalhub-token-secret-name)
+    - name: s3-secret-name
+      value: $(params.scan-s3-secret-name)
+    timeout: 45m0s
+    runAfter:
+    - security-scan
+    taskRef:
+      kind: Task
+      name: guardrail-eval
+    retries: 3
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
+  - name: openshift-qa-eval
+    params:
+    - name: target
+      value: http://$(params.model-name)-predictor.$(params.target-namespace).svc.cluster.local:8080/v1
+    - name: model-name
+      value: $(params.model-name)
+    - name: model-version
+      value: $(params.model-version)
+    - name: min-score
+      value: $(params.openshift-qa-min-score)
+    - name: s3-api-endpoint
+      value: $(params.scan-s3-endpoint)
+    - name: s3-bucket
+      value: benchmark-results
+    - name: s3-ui-route
+      value: $(params.s3-ui-route)
+    - name: mr-server
+      value: $(params.mr-server)
+    - name: mr-port
+      value: $(params.mr-port)
+    - name: model-reg-author
+      value: $(params.model-reg-author)
+    - name: s3-secret-name
+      value: $(params.scan-s3-secret-name)
+    timeout: 20m0s
+    runAfter:
+    - security-scan-guardrail
+    taskRef:
+      kind: Task
+      name: openshift-qa-eval
+    retries: 3
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
+  - name: garak-owasp-scan
+    runAfter:
+    - openshift-qa-eval
+    taskRef:
+      name: garak-owasp-scan
+    timeout: 30m0s
+    params:
+    - name: intake-uid
+      value: $(context.pipelineRun.uid)
+    - name: model-name
+      value: $(params.model-name)
+    - name: model-version
+      value: $(params.model-version)
+    - name: target-namespace
+      value: $(params.target-namespace)
+    - name: s3-endpoint
+      value: $(params.scan-s3-endpoint)
+    - name: s3-bucket
+      value: $(params.security-s3-bucket)
+    - name: run-enabled
+      value: $(params.run-garak-owasp)
+    - name: s3-secret-name
+      value: $(params.scan-s3-secret-name)
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
+  - name: teardown-model
+    params:
+    - name: releaseName
+      value: $(params.model-name)
+    - name: namespace
+      value: $(params.target-namespace)
+    runAfter:
+    - openshift-qa-eval
+    - garak-owasp-scan
+    taskRef:
+      kind: Task
+      name: teardown-model
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
+  - name: publish-modelcar
+    taskRef:
+      kind: Task
+      name: publish-modelcar
+    runAfter:
+    - teardown-model
+    params:
+    - name: internal-modelcar-ref
+      value: $(tasks.prepare-modelcar.results.internal-modelcar-ref)
+    - name: internal-modelcar-digest
+      value: $(tasks.prepare-modelcar.results.internal-modelcar-digest)
+    - name: model-name
+      value: $(params.model-name)
+    - name: model-version
+      value: $(params.model-version)
+    - name: intake-uid
+      value: $(context.pipelineRun.uid)
+    - name: export-secret-name
+      value: $(params.modelcar-export-secret-name)
+    - name: skopeo-image
+      value: $(params.modelcar-skopeo-image)
+    - name: pipeline-namespace
+      value: $(params.pipeline-namespace)
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
+  - name: create-promotion-handoff
+    taskRef:
+      kind: Task
+      name: create-promotion-handoff
+    runAfter:
+    - publish-modelcar
+    params:
+    - name: intake-uid
+      value: $(context.pipelineRun.uid)
+    - name: model-name
+      value: $(params.model-name)
+    - name: model-version
+      value: $(params.model-version)
+    - name: published-modelcar-ref
+      value: $(tasks.publish-modelcar.results.published-modelcar-ref)
+    - name: published-modelcar-digest
+      value: $(tasks.publish-modelcar.results.published-modelcar-digest)
+    - name: workspace-claim-name
+      value: $(params.workspace-claim-name)
+    - name: promotion-params-json
+      value: '["access-role","advisor-endpoint","advisor-secret-name","advisor-timeout-seconds","allow-mig","allow-time-slicing","approval-api-url","approval-poll-interval-seconds","approval-timeout-seconds","authorized-viewers","chart-url","chart-version","clusterpolicy-name","concurrency","context-length","custom-data","deploy-maas","evalhub-token-secret-name","evalhub-url","gpu-count-override","gpu-isolation-policy","gpu-operator-namespace","guidellm-max-requests","guidellm-max-seconds","guidellm-output-tokens","guidellm-poll-timeout-seconds","guidellm-profile","guidellm-prompt-tokens","guidellm-rate","hardware-profile-name","hardware-profile-namespace","maas-authorized-group","maas-gpu-count","maas-policy-ns","maas-runtime-image","maas-serving-ns","max-time-slices","model-id","model-name","model-reg-author","model-version","mr-port","mr-server","openshift-console-domain","requested-by","result-s3-secret-name","s3-api-endpoint","serving-runtime-image","staging-namespace","time-slicing-configmap","values-content-secret-name"]'
+    - name: param-access-role
+      value: $(params.access-role)
+    - name: param-advisor-endpoint
+      value: $(params.advisor-endpoint)
+    - name: param-advisor-secret-name
+      value: $(params.advisor-secret-name)
+    - name: param-advisor-timeout-seconds
+      value: $(params.advisor-timeout-seconds)
+    - name: param-allow-mig
+      value: $(params.allow-mig)
+    - name: param-allow-time-slicing
+      value: $(params.allow-time-slicing)
+    - name: param-approval-api-url
+      value: $(params.approval-api-url)
+    - name: param-approval-poll-interval-seconds
+      value: $(params.approval-poll-interval-seconds)
+    - name: param-approval-timeout-seconds
+      value: $(params.approval-timeout-seconds)
+    - name: param-authorized-viewers
+      value: $(params.authorized-viewers)
+    - name: param-chart-url
+      value: $(params.chart-url)
+    - name: param-chart-version
+      value: $(params.chart-version)
+    - name: param-clusterpolicy-name
+      value: $(params.clusterpolicy-name)
+    - name: param-concurrency
+      value: $(params.concurrency)
+    - name: param-context-length
+      value: $(params.context-length)
+    - name: param-custom-data
+      value: $(params.custom-data)
+    - name: param-deploy-maas
+      value: $(params.deploy-maas)
+    - name: param-evalhub-token-secret-name
+      value: $(params.evalhub-token-secret-name)
+    - name: param-evalhub-url
+      value: $(params.evalhub-url)
+    - name: param-gpu-count-override
+      value: $(params.gpu-count-override)
+    - name: param-gpu-isolation-policy
+      value: $(params.gpu-isolation-policy)
+    - name: param-gpu-operator-namespace
+      value: $(params.gpu-operator-namespace)
+    - name: param-guidellm-max-requests
+      value: $(params.guidellm-max-requests)
+    - name: param-guidellm-max-seconds
+      value: $(params.guidellm-max-seconds)
+    - name: param-guidellm-output-tokens
+      value: $(params.guidellm-output-tokens)
+    - name: param-guidellm-poll-timeout-seconds
+      value: $(params.guidellm-poll-timeout-seconds)
+    - name: param-guidellm-profile
+      value: $(params.guidellm-profile)
+    - name: param-guidellm-prompt-tokens
+      value: $(params.guidellm-prompt-tokens)
+    - name: param-guidellm-rate
+      value: $(params.guidellm-rate)
+    - name: param-hardware-profile-name
+      value: $(params.hardware-profile-name)
+    - name: param-hardware-profile-namespace
+      value: $(params.hardware-profile-namespace)
+    - name: param-maas-authorized-group
+      value: $(params.maas-authorized-group)
+    - name: param-maas-gpu-count
+      value: $(params.maas-gpu-count)
+    - name: param-maas-policy-ns
+      value: $(params.maas-policy-ns)
+    - name: param-maas-runtime-image
+      value: $(params.maas-runtime-image)
+    - name: param-maas-serving-ns
+      value: $(params.maas-serving-ns)
+    - name: param-max-time-slices
+      value: $(params.max-time-slices)
+    - name: param-model-id
+      value: $(params.model-id)
+    - name: param-model-name
+      value: $(params.model-name)
+    - name: param-model-reg-author
+      value: $(params.model-reg-author)
+    - name: param-model-version
+      value: $(params.model-version)
+    - name: param-mr-port
+      value: $(params.mr-port)
+    - name: param-mr-server
+      value: $(params.mr-server)
+    - name: param-openshift-console-domain
+      value: $(params.openshift-console-domain)
+    - name: param-requested-by
+      value: $(params.requested-by)
+    - name: param-result-s3-secret-name
+      value: $(params.result-s3-secret-name)
+    - name: param-s3-api-endpoint
+      value: $(params.s3-api-endpoint)
+    - name: param-serving-runtime-image
+      value: $(params.serving-runtime-image)
+    - name: param-staging-namespace
+      value: $(params.staging-namespace)
+    - name: param-time-slicing-configmap
+      value: $(params.time-slicing-configmap)
+    - name: param-values-content-secret-name
+      value: $(params.values-content-secret-name)
+    - name: pipeline-namespace
+      value: $(params.pipeline-namespace)
+    workspaces:
+    - name: shared-workspace
+      workspace: shared-workspace
+      subPath: requests/$(context.pipelineRun.uid)
   workspaces:
-    - description: Shared workspace for storing benchmark results
-      name: shared-workspace
-    - description: Configmap with lm eval job
-      name: manifests
-    - description: Configmap with custom lm eval job
-      name: custom-mmlu
+  - description: Shared workspace for storing benchmark results
+    name: shared-workspace
+  - description: Configmap with lm eval job
+    name: manifests
+  - description: Configmap with custom lm eval job
+    name: custom-mmlu
+  results:
+  - name: published-modelcar-ref
+    value: $(tasks.publish-modelcar.results.published-modelcar-ref)
+  - name: published-modelcar-digest
+    value: $(tasks.publish-modelcar.results.published-modelcar-digest)
+  - name: handoff-name
+    value: $(tasks.create-promotion-handoff.results.handoff-name)
+  - name: handoff-sha256
+    value: $(tasks.create-promotion-handoff.results.handoff-sha256)

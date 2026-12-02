@@ -1,0 +1,70 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: modelops-promotion-dispatcher
+  namespace: vllm
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: modelops-promotion-dispatcher
+  namespace: vllm
+rules:
+  - apiGroups: [tekton.dev]
+    resources: [pipelineruns]
+    verbs: [get, list, patch, create]
+  - apiGroups: [tekton.dev]
+    resources: [pipelines]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: modelops-promotion-dispatcher
+  namespace: vllm
+subjects:
+  - kind: ServiceAccount
+    name: modelops-promotion-dispatcher
+    namespace: vllm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: modelops-promotion-dispatcher
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: modelops-promotion-dispatcher
+  namespace: vllm
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 90
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 50
+      template:
+        spec:
+          serviceAccountName: modelops-promotion-dispatcher
+          restartPolicy: Never
+          containers:
+            - name: dispatch
+              image: registry.access.redhat.com/ubi9/python-311:latest
+              command: [python3, /opt/modelops/dispatch.py]
+              env:
+                - {name: PIPELINE_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+                - {name: ROOT_PIPELINE_NAME, value: model-intake-pipeline}
+                - {name: PROMOTION_PIPELINE_NAME, value: model-intake-promotion}
+                - {name: PIPELINE_SERVICE_ACCOUNT, value: pipeline}
+              volumeMounts:
+                - {name: dispatcher-script, mountPath: /opt/modelops, readOnly: true}
+          volumes:
+            - name: dispatcher-script
+              configMap:
+                name: modelops-promotion-dispatcher

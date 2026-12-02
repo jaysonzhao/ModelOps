@@ -1,0 +1,14 @@
+interface:
+  display_name: Split ModelOps sandbox and promotion
+  short_description: Start staging automatically after a verified ModelCar publish.
+  default_prompt: Use $split-modelops-promotion to separate the sandbox and promotion
+    PipelineRuns and preserve their inputs.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

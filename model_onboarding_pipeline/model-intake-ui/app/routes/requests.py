@@ -5,7 +5,7 @@ from kubernetes.client.exceptions import ApiException
 
 from app.kubernetes.model_requests import (
     list_model_requests, get_model_request, list_pipeline_runs, get_pipeline_run,
-    get_lifecycle_profile, pipelinerun_as_request,
+    get_lifecycle_profile, pipelinerun_as_request, owasp_status, promotion_status,
 )
 from app.config import PIPELINE_NAMESPACE
 from app.status_display import resolve_stage_providers
@@ -36,7 +36,10 @@ def request_detail(name):
         logger.warning("get model request %s failed: %s", name, exc)
     if mr is None:
         try:
-            mr = pipelinerun_as_request(get_pipeline_run(name))
+            run = get_pipeline_run(name)
+            mr = pipelinerun_as_request(run)
+            mr["status"]["owasp2025"] = owasp_status(run)
+            mr["status"]["promotion"] = promotion_status(run)
         except Exception as exc:
             logger.warning("get pipeline run %s failed: %s", name, exc)
             return ("Request not found: {}".format(name), 404)

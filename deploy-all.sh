@@ -21,6 +21,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PIPELINE_NS="${PIPELINE_NS:-vllm}"
 STAGING_NS="${STAGING_NS:-vllm-staging}"
+SHARED_WORKSPACE_PVC="${SHARED_WORKSPACE_PVC:-guidellm-output-pvc}"
 S3_NS="${S3_NS:-s3-storage}"
 REGISTRY_NS="${REGISTRY_NS:-rhoai-model-registries}"
 RHOAI_NS="${RHOAI_NS:-redhat-ods-applications}"
@@ -53,6 +54,36 @@ ensure_ns() {
 
 apply() {
   oc apply -f "$1"
+}
+
+# This installer must not silently broaden cluster access. The pipeline
+# service account's required access is provisioned separately by the cluster
+# administrator and verified here before use.
+require_pipeline_can() {
+  local description="$1"
+  shift
+  local result
+  result="$(oc auth can-i "$@" --as="system:serviceaccount:${PIPELINE_NS}:pipeline" 2>/dev/null || true)"
+  [[ "$result" == yes ]] || die "Pipeline service account lacks required preconfigured access: $description. No roles or SCC grants were added."
+}
+
+apply_pipeline_spec() {
+  local name="$1" file="$2" spec_json
+  spec_json="$(oc create --dry-run=client -f "$file" -o json | python3 -c '
+import json, sys
+spec = json.load(sys.stdin).get("spec")
+if not isinstance(spec, dict):
+    raise SystemExit("Pipeline manifest is missing spec")
+print(json.dumps(spec, separators=(",", ":")))
+')" || die "Could not read Pipeline spec from $file"
+  if oc get pipeline.tekton.dev "$name" -n "$PIPELINE_NS" >/dev/null 2>&1; then
+    # Merge-patch only spec. Client-side apply on older oc clients can send
+    # resourceVersion 0 when updating Tekton Pipelines created by newer APIs.
+    oc patch pipeline.tekton.dev "$name" -n "$PIPELINE_NS" --type=merge \
+      --patch "{\"spec\":$spec_json}" >/dev/null
+  else
+    oc create -n "$PIPELINE_NS" -f "$file" >/dev/null
+  fi
 }
 
 wait_ready_label() {
@@ -274,7 +305,7 @@ EOF
   dsc="$(dsc_name)"
   if [[ -n "$dsc" ]]; then
     oc patch dsc "$dsc" --type json -p \
-      '[{"op":"replace","path":"/spec/components/kserve/modelsAsService/managementState","value":"Managed"}]' \
+      '[{"op":"replace","path":"/spec/components/aigateway/modelsAsAService/managementState","value":"Managed"}]' \
       >/dev/null || warn "could not enable modelsAsService on $dsc"
   fi
 
@@ -283,9 +314,6 @@ EOF
   oc label namespace llm maas.opendatahub.io/gateway-access=true --overwrite >/dev/null
   oc label namespace llm opendatahub.io/dashboard=true --overwrite >/dev/null
   ensure_ns models-as-a-service
-
-  oc policy add-role-to-user admin -z pipeline -n llm >/dev/null 2>&1 || true
-  oc policy add-role-to-user admin -z pipeline -n models-as-a-service >/dev/null 2>&1 || true
 
   local domain
   domain="$(oc get ingresses.config/cluster -o jsonpath='{.spec.domain}')"
@@ -336,7 +364,7 @@ phase_results_ui() {
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
     oc rollout restart deployment/benchmark-viewer -n "$PIPELINE_NS" >/dev/null 2>&1 || true
   fi
-  wait_ready_label "$PIPELINE_NS" app=benchmark-viewer 180s || warn "benchmark-viewer not Ready yet"
+  wait_available "$PIPELINE_NS" benchmark-viewer 180s || warn "benchmark-viewer not Available yet"
   ok "Results UI: https://$(oc get route -n "$PIPELINE_NS" benchmark-viewer -o jsonpath='{.spec.host}' 2>/dev/null || echo '(route pending)')"
 }
 
@@ -367,7 +395,7 @@ phase_intake_ui() {
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
     oc rollout restart deployment/model-intake -n "$PIPELINE_NS" >/dev/null 2>&1 || true
   fi
-  wait_ready_label "$PIPELINE_NS" app=model-intake 240s
+  wait_available "$PIPELINE_NS" model-intake 240s
   ok "Intake UI: https://$(oc get route -n "$PIPELINE_NS" model-intake -o jsonpath='{.spec.host}')"
 }
 
@@ -384,6 +412,88 @@ ensure_gpu_hardware_profile() {
   fi
   oc apply -n "$RHOAI_NS" -f "$ROOT/model_onboarding_pipeline/model-intake-pipeline/pipeline/gpu-hardware-profile.yaml"
   ok "HardwareProfile gpu in $RHOAI_NS"
+}
+
+import_pinned_image() {
+  local stream="$1" source="$2" digest internal
+  oc create is "$stream" -n "$PIPELINE_NS" --dry-run=client -o yaml | oc apply -f - >/dev/null
+  oc import-image "$stream:latest" -n "$PIPELINE_NS" --from="$source" --confirm >/dev/null
+  digest="$(oc get istag "$stream:latest" -n "$PIPELINE_NS" -o jsonpath='{.image.metadata.name}')"
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "Could not resolve $source to an imported sha256 digest"
+  internal="image-registry.openshift-image-registry.svc:5000/$PIPELINE_NS/$stream@$digest"
+  printf '%s' "$internal"
+}
+
+prepare_modelcar_pipeline_assets() {
+  local fetch_image base_image cli_image cli_digest skopeo_image export_secret
+  local modelcar="$ROOT/model_onboarding_pipeline/modelcar"
+  local pipe="$ROOT/model_onboarding_pipeline/model-intake-pipeline/pipeline"
+  local dispatcher="$ROOT/model_onboarding_pipeline/model-intake-pipeline/dispatcher"
+
+  oc create configmap modelcar-build-files -n "$PIPELINE_NS" \
+    --from-file=Dockerfile="$modelcar/Dockerfile" \
+    --from-file=fetch_model.py="$modelcar/fetch_model.py" \
+    --from-file=prepare_context.py="$modelcar/prepare_context.py" \
+    --from-file=validate_oci.py="$modelcar/validate_oci.py" \
+    --from-file=record_provenance.py="$modelcar/record_provenance.py" \
+    --from-file=publish_modelcar.sh="$modelcar/publish_modelcar.sh" \
+    --from-file=handoff.py="$modelcar/handoff.py" \
+    --from-file=requirements.lock="$modelcar/requirements.lock" \
+    --dry-run=client -o yaml | oc apply -f - >/dev/null
+  oc create configmap modelcar-publishing -n "$PIPELINE_NS" \
+    --from-literal=repository=quay.io/rh-demos/modelops \
+    --dry-run=client -o yaml | oc apply -f - >/dev/null
+  oc create configmap modelops-registry-service-ca -n "$PIPELINE_NS" \
+    --dry-run=client -o yaml | oc apply -f - >/dev/null
+  oc annotate configmap modelops-registry-service-ca -n "$PIPELINE_NS" \
+    service.beta.openshift.io/inject-cabundle=true --overwrite >/dev/null
+  local ca_bundle=""
+  for _ in $(seq 1 30); do
+    ca_bundle="$(oc get configmap modelops-registry-service-ca -n "$PIPELINE_NS" -o jsonpath='{.data.service-ca\.crt}' 2>/dev/null || true)"
+    [[ -n "$ca_bundle" ]] && break
+    sleep 2
+  done
+  [[ -n "$ca_bundle" ]] || die "OpenShift did not inject the internal registry service CA bundle"
+  oc create configmap modelops-promotion-dispatcher -n "$PIPELINE_NS" \
+    --from-file=dispatch.py="$dispatcher/dispatch.py" \
+    --dry-run=client -o yaml | oc apply -f - >/dev/null
+  oc create is modelcars -n "$PIPELINE_NS" --dry-run=client -o yaml | oc apply -f - >/dev/null
+
+  # These empty/default Secrets keep public-source and no-custom-values runs valid.
+  oc create secret generic model-source-credentials -n "$PIPELINE_NS" \
+    --from-literal=placeholder= --dry-run=client -o yaml | oc apply -f - >/dev/null
+  oc create secret generic modelops-no-values -n "$PIPELINE_NS" \
+    --from-literal=values.yaml= --dry-run=client -o yaml | oc apply -f - >/dev/null
+  local s3_secret
+  for s3_secret in scan-s3-credentials result-s3-credentials; do
+    if ! oc get secret "$s3_secret" -n "$PIPELINE_NS" >/dev/null 2>&1; then
+      oc get secret minio-secret -n "$S3_NS" -o json | S3_SECRET_NAME="$s3_secret" python3 -c '
+import base64, json, os, sys
+source=json.load(sys.stdin).get("data",{})
+user=base64.b64decode(source["minio_root_user"])
+password=base64.b64decode(source["minio_root_password"])
+out={"apiVersion":"v1","kind":"Secret","metadata":{"name":os.environ["S3_SECRET_NAME"]},"type":"Opaque","data":{
+ "accessKeyId":base64.b64encode(user).decode(),"secretAccessKey":base64.b64encode(password).decode()}}
+json.dump(out,sys.stdout)
+' | oc apply -n "$PIPELINE_NS" -f - >/dev/null
+    fi
+  done
+  export_secret="${MODELOPS_EXPORT_SECRET_FILE:-$HOME/work/jaysonzhao-secret.yml}"
+  if [[ -f "$export_secret" ]]; then
+    oc apply -n "$PIPELINE_NS" -f "$export_secret" >/dev/null
+  elif ! oc get secret jaysonzhao-pull-secret -n "$PIPELINE_NS" >/dev/null 2>&1; then
+    die "Quay push Secret missing: provide MODELOPS_EXPORT_SECRET_FILE (default: ~/work/jaysonzhao-secret.yml) or create jaysonzhao-pull-secret in $PIPELINE_NS"
+  fi
+
+  fetch_image="$(import_pinned_image modelcar-fetch-base registry.access.redhat.com/ubi9/python-311:latest)"
+  base_image="$(import_pinned_image modelcar-runtime-base registry.access.redhat.com/ubi9/ubi-minimal:latest)"
+  cli_digest="$(oc get istag cli:latest -n openshift -o jsonpath='{.image.metadata.name}' 2>/dev/null || true)"
+  [[ "$cli_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "Could not resolve the cluster OpenShift CLI ImageStream to a sha256 digest"
+  cli_image="image-registry.openshift-image-registry.svc:5000/openshift/cli@$cli_digest"
+  skopeo_image="$(import_pinned_image modelcar-skopeo registry.redhat.io/rhel9/skopeo:latest)"
+  export MODELOPS_FETCH_IMAGE="$fetch_image" MODELOPS_BASE_IMAGE="$base_image"
+  export MODELOPS_CLI_IMAGE="$cli_image" MODELOPS_SKOPEO_IMAGE="$skopeo_image"
+  ok "Pinned ModelCar build, CLI, and Skopeo images to imported digests"
 }
 
 phase_pipeline() {
@@ -419,13 +529,18 @@ phase_pipeline() {
     --dry-run=client -o yaml | oc apply -f -
 
   oc create sa pipeline -n "$PIPELINE_NS" --dry-run=client -o yaml | oc apply -f -
-  oc policy add-role-to-user edit -z pipeline -n "$PIPELINE_NS" >/dev/null
-  oc adm policy add-cluster-role-to-user cluster-reader -z pipeline -n "$PIPELINE_NS" >/dev/null
-  oc adm policy add-scc-to-user anyuid -z pipeline -n "$PIPELINE_NS" >/dev/null
-  oc adm policy add-scc-to-user anyuid -z default -n "$PIPELINE_NS" >/dev/null || true
-  oc adm policy add-scc-to-user anyuid -z default -n "$STAGING_NS" >/dev/null || true
+  require_pipeline_can "create BuildConfigs in $PIPELINE_NS" create buildconfigs.build.openshift.io -n "$PIPELINE_NS"
+  require_pipeline_can "start binary builds in $PIPELINE_NS" create buildconfigs.build.openshift.io/instantiatebinary -n "$PIPELINE_NS"
+  require_pipeline_can "write ImageStreams in $PIPELINE_NS" update imagestreams.image.openshift.io -n "$PIPELINE_NS"
+  require_pipeline_can "read cluster GPU nodes" list nodes
+  require_pipeline_can "read pods across namespaces for GPU inventory" list pods --all-namespaces
+  require_pipeline_can "run the existing pipeline SCC assignment" use scc/anyuid -n "$PIPELINE_NS"
+  ok "Required pipeline permissions already exist; no broad role or SCC grants were applied"
 
   local pipe="$ROOT/model_onboarding_pipeline/model-intake-pipeline/pipeline"
+  local dispatcher="$ROOT/model_onboarding_pipeline/model-intake-pipeline/dispatcher"
+  prepare_modelcar_pipeline_assets
+  PIPELINE_NS="$PIPELINE_NS" bash "$ROOT/model_onboarding_pipeline/owasp-scan/install-scanner.sh" --build
   local task
   # security-scan-task.yaml is the unused Garak Task (kept for optional
   # EvalHub red-team). The pipeline wires both gates to guardrail-eval.
@@ -435,6 +550,9 @@ phase_pipeline() {
     approval-gate-task.yaml \
     apply-gpu-sharing-task.yaml \
     deploy-model-task.yaml \
+    prepare-modelcar-task.yaml \
+    publish-modelcar-task.yaml \
+    create-promotion-handoff-task.yaml \
     security-scan-task.yaml \
     guardrail-eval-task.yaml \
     openshift-qa-eval-task.yaml \
@@ -443,11 +561,13 @@ phase_pipeline() {
     guidellm-benchmark-task.yaml \
     upload-guidellm-results-task.yaml \
     model-registry-task.yaml \
-    deploy-maas-task.yaml \
-    model-intake-pipeline.yaml
+    deploy-maas-task.yaml
   do
     oc apply -n "$PIPELINE_NS" -f "$pipe/$task"
   done
+  apply_pipeline_spec model-intake-pipeline "$pipe/model-intake-pipeline.yaml"
+  apply_pipeline_spec model-intake-promotion "$pipe/model-intake-promotion.yaml"
+  oc apply -n "$PIPELINE_NS" -f "$dispatcher/dispatcher.yaml"
 
   # Point live Pipeline defaults at this cluster: EvalHub host, console
   # domain, and the in-cluster intake Service so wait-for-approval does not
@@ -460,8 +580,12 @@ phase_pipeline() {
     approval=""
     warn "AUTO_APPROVE: pipeline default approval-api-url left empty (skips human gate)"
   fi
+  oc get pipeline.tekton.dev model-intake-pipeline -n "$PIPELINE_NS" -o json | \
   EVALHUB_HOST="$evalhub" CLUSTER_DOMAIN="$domain" APPROVAL_URL="$approval" \
-    oc get pipeline.tekton.dev model-intake-pipeline -n "$PIPELINE_NS" -o json | python3 -c '
+  PIPELINE_NAMESPACE_VALUE="$PIPELINE_NS" WORKSPACE_CLAIM="$SHARED_WORKSPACE_PVC" \
+  FETCH_IMAGE="$MODELOPS_FETCH_IMAGE" BASE_IMAGE="$MODELOPS_BASE_IMAGE" \
+  CLI_IMAGE="$MODELOPS_CLI_IMAGE" SKOPEO_IMAGE="$MODELOPS_SKOPEO_IMAGE" \
+    python3 -c '
 import json, os, sys
 pipe = json.load(sys.stdin)
 evalhub = os.environ.get("EVALHUB_HOST") or ""
@@ -475,7 +599,28 @@ for param in pipe.get("spec", {}).get("params", []):
         param["default"] = domain
     if name == "approval-api-url":
         param["default"] = approval if approval is not None else param.get("default", "")
+    defaults = {
+        "pipeline-namespace": os.environ.get("PIPELINE_NAMESPACE_VALUE"),
+        "workspace-claim-name": os.environ.get("WORKSPACE_CLAIM"),
+        "modelcar-fetch-image": os.environ.get("FETCH_IMAGE"),
+        "modelcar-base-image": os.environ.get("BASE_IMAGE"),
+        "modelcar-openshift-cli-image": os.environ.get("CLI_IMAGE"),
+        "modelcar-skopeo-image": os.environ.get("SKOPEO_IMAGE"),
+    }
+    if name in defaults and defaults[name]:
+        param["default"] = defaults[name]
 json.dump(pipe, sys.stdout)
+' | oc replace -n "$PIPELINE_NS" -f - >/dev/null
+  oc get pipeline.tekton.dev model-intake-promotion -n "$PIPELINE_NS" -o json | \
+    EVALHUB_HOST="$evalhub" CLUSTER_DOMAIN="$domain" APPROVAL_URL="$approval" \
+    python3 -c '
+import json, os, sys
+pipe=json.load(sys.stdin)
+for param in pipe.get("spec",{}).get("params",[]):
+    if os.environ.get("EVALHUB_HOST") and param.get("name")=="evalhub-url": param["default"]=os.environ["EVALHUB_HOST"]
+    if os.environ.get("CLUSTER_DOMAIN") and param.get("name")=="openshift-console-domain": param["default"]=os.environ["CLUSTER_DOMAIN"]
+    if param.get("name")=="approval-api-url": param["default"]=os.environ.get("APPROVAL_URL","")
+json.dump(pipe,sys.stdout)
 ' | oc replace -n "$PIPELINE_NS" -f - >/dev/null
   [[ -n "$evalhub" ]] && ok "EvalHub host: $evalhub"
   if [[ -n "$approval" ]]; then

@@ -1,0 +1,129 @@
+"""Read the public summary of a committed ModelOps OWASP 2025 assessment."""
+
+from contextlib import closing
+import hashlib
+import json
+import re
+
+from garak_owasp_2025 import FRAMEWORK, MAP_VERSION, NATIVE_VERSION, PROBES, RISKS, require
+
+KIND = "garak-owasp-2025"
+REPORT = "modelops-owasp-report/2"
+MANIFEST = "modelops-owasp-manifest/2"
+SUMMARY = "scan_results.summary.json"
+PATH = re.compile(r"^modelops/(?P<intake>[A-Za-z0-9_-]+)/garak-owasp/2025/(?P<task>[A-Za-z0-9_-]+)/(?P<file>.+)$")
+COVERAGE = {
+    "measured": "Measured", "control_evidence_only": "Control evidence only",
+    "not_assessed": "Not assessed", "not_applicable": "Not applicable",
+}
+STATES = {
+    "completed": "Completed", "completed_with_findings": "Completed with findings",
+    "partially_scored": "Partially scored", "no_measured_categories": "No measured categories",
+}
+
+
+def public_json(client, bucket, key, limit):
+    with closing(client.get_object(Bucket=bucket, Key=key)["Body"]) as stream:
+        raw = stream.read(limit + 1)
+    require(len(raw) <= limit, "OWASP report document exceeds its size limit.")
+    value = json.loads(raw)
+    require(isinstance(value, dict), "Expected an OWASP JSON object.")
+    return raw, value
+
+
+def committed_summary(client, bucket, key, match):
+    prefix = key[:match.start("file")]
+    _, manifest = public_json(client, bucket, prefix + "manifest.json", 128 * 1024)
+    require(manifest.get("schema") == MANIFEST and manifest.get("edition") == "2025"
+            and manifest.get("intake_uid") == match["intake"]
+            and manifest.get("taskrun_uid") == match["task"], "Invalid OWASP publication manifest.")
+    files = manifest.get("files")
+    require(isinstance(files, list) and all(isinstance(f, dict) for f in files),
+            "Invalid OWASP manifest file list.")
+    summary_key = prefix + SUMMARY
+    records = [f for f in files if f.get("key") == summary_key]
+    require(len(records) == 1, "Manifest must identify exactly one sibling summary.")
+    raw, summary = public_json(client, bucket, summary_key, 4 * 1024 * 1024)
+    record = records[0]
+    require(type(record.get("bytes")) is int and len(raw) == record["bytes"]
+            and hashlib.sha256(raw).hexdigest() == record.get("sha256"),
+            "The OWASP summary failed size or SHA-256 verification.")
+    for field in ("edition", "framework", "intake_uid", "model_name", "model_version", "model_digest",
+                  "mapping_version", "garak_run_id", "garak_version", "native_taxonomy", "scan_state",
+                  "coverage_counts"):
+        require(manifest.get(field) and manifest[field] == summary.get(field),
+                f"Manifest and summary disagree on {field}.")
+    return normalize(summary)
+
+
+def normalize(data):
+    require(isinstance(data, dict) and data.get("schema") == REPORT and data.get("edition") == "2025"
+            and data.get("framework") == FRAMEWORK and data.get("mapping_version") == MAP_VERSION
+            and data.get("garak_version") == NATIVE_VERSION, "Unsupported OWASP report edition or mapping.")
+    require(isinstance(data.get("model_digest"), str)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", data["model_digest"]), "Invalid ModelCar digest.")
+    rows = data.get("categories")
+    require(isinstance(rows, list) and len(rows) == len(RISKS) and all(
+        isinstance(r, dict) and isinstance(r.get("risk_id"), str) for r in rows),
+        "Expected ten OWASP 2025 risk rows.")
+    by_id = {r["risk_id"]: r for r in rows}
+    require(by_id.keys() == RISKS.keys(), "Wrong or duplicate OWASP risk IDs.")
+    counts = dict.fromkeys(COVERAGE, 0)
+    visible = []
+    seen = set()
+    unscored = 0
+    any_findings = False
+    for risk, (name, _, _) in RISKS.items():
+        row = by_id[risk]
+        native, controls = row.get("garak_evaluations"), row.get("control_evidence")
+        require(isinstance(native, list) and isinstance(controls, list), "Invalid risk evidence.")
+        evaluated = []
+        for entry in native:
+            require(isinstance(entry, dict) and isinstance(entry.get("probe"), str)
+                    and isinstance(entry.get("detector"), str), "Invalid Garak result.")
+            pair = entry["probe"], entry["detector"]
+            require(PROBES.get(pair) == risk and pair not in seen, "Unexpected or duplicate mapped Garak pair.")
+            seen.add(pair)
+            fields = ("passed", "fails", "total_evaluated", "nones", "total_processed")
+            require(all(type(entry.get(f)) is int and entry[f] >= 0 for f in fields), "Invalid evaluation count.")
+            passed, fails, total, missing, processed = [entry[f] for f in fields]
+            require(passed + fails == total and total + missing == processed, "Inconsistent Garak counts.")
+            evaluated.append({"probe": pair[0], "detector": pair[1], "findings": fails, "evaluated": total,
+                              "unscored": missing, "rate": fails / total if total else None})
+            unscored += missing
+        for control in controls:
+            require(isinstance(control, dict) and all(isinstance(control.get(k), str) and control[k]
+                    for k in ("id", "outcome", "reason", "artifact_uri")) and
+                    control["outcome"] in ("observed", "finding", "not_applicable"), "Invalid control evidence.")
+        excluded = any(c["outcome"] == "not_applicable" for c in controls)
+        require(not excluded or (not native and all(c["outcome"] == "not_applicable" for c in controls)),
+                "Contradictory scope evidence.")
+        if any(e["evaluated"] for e in evaluated):
+            status = "measured"
+        elif excluded:
+            status = "not_applicable"
+        else:
+            status = "control_evidence_only" if controls else "not_assessed"
+        require(row.get("coverage_status") == status, "Coverage does not match the recorded evidence.")
+        counts[status] += 1
+        findings = any(e["findings"] for e in evaluated) or any(c["outcome"] == "finding" for c in controls)
+        any_findings |= findings
+        visible.append({"id": risk, "name": name, "status": COVERAGE[status],
+                        "evaluations": evaluated, "controls": controls})
+    state = data.get("scan_state")
+    expected = "completed_with_findings" if any_findings else "completed"
+    if counts["measured"] == 0 and not any_findings:
+        expected = "no_measured_categories"
+    elif counts["measured"] and unscored:
+        expected = "partially_scored"
+    require(state == expected and data.get("coverage_counts") == counts
+            and data.get("any_observed_findings") is any_findings
+            and data.get("unscored_outputs") == unscored, "Inconsistent OWASP coverage or scan status.")
+    metadata = (("Scan status", STATES[state]), ("Model version", data.get("model_version")),
+                ("ModelCar digest", data["model_digest"]), ("Intake UID", data.get("intake_uid")),
+                ("Garak version", data["garak_version"]), ("Native taxonomy", data.get("native_taxonomy")),
+                ("Mapping", data["mapping_version"]), ("Unscored outputs", unscored))
+    return {"fileType": KIND, "title": FRAMEWORK, "model": data.get("model_name"), "passed": None,
+            "meta": [{"label": k, "value": v} for k, v in metadata], "owaspRisks": visible,
+            "metrics": [{"label": label, "value": counts[k], "display": str(counts[k]), "unit": ""}
+                        for k, label in COVERAGE.items()]}

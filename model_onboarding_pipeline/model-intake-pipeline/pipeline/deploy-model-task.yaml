@@ -1,633 +1,416 @@
-# FILE: deploy-model-task.yaml
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
   name: deploy-model
   namespace: vllm
 spec:
-  description: |
-    Runs AFTER the wait-for-approval gate. Deploys the model via the
+  description: 'Runs AFTER the wait-for-approval gate. Deploys the model via the
+
     vllm-kserve Helm chart (0.7.1 schema: deploymentMode/model.uri/
+
     resources/scaling - NOT the old cachedModel/predictor.* schema, which
+
     does not exist in any published version of this chart) to OpenShift.
 
+
     Model weights are sourced from the community "modelcar" OCI catalog
+
     (quay.io/redhat-ai-services/modelcar-catalog) rather than downloaded
+
     directly from Hugging Face at pod startup - that mechanism does not
+
     exist in this chart. model-id is translated to a modelcar tag and
-    verified to exist in the catalog before deploying; if the model isn't
+
+    verified to exist in the catalog before deploying; if the model isn''t
+
     cataloged, this Task fails with a clear error (use valuesContent to
+
     fully override with your own values, e.g. model.mode=s3, if you need
+
     to deploy an uncataloged model).
 
-    Helm values are derived automatically from the gpu-advisor Task's
+
+    Helm values are derived automatically from the gpu-advisor Task''s
+
     deployment-options.json (found on shared-workspace) - GPU count,
+
     tensor-parallel-size, and vllm_flags come from the APPROVED plan, not
+
     from guesswork at deploy time. For an approved shared-GPU plan, the
+
     deployment is pinned to the planned GPU node so scheduling cannot place
+
     it on a different, unprepared GPU. Set valuesContent to supply base Helm
+
     values; the planned node selector is still enforced for shared plans.
+
+    '
   params:
-    - name: releaseName
-      type: string
-      description: "The name for the Helm release."
-      default: "granite-2b"
-    - name: namespace
-      type: string
-      default: vllm
-    - name: chartUrl
-      type: string
-      default: "https://redhat-ai-services.github.io/helm-charts/"
-    - name: chartVersion
-      type: string
-      default: "0.7.1"
-    - name: model-id
-      type: string
-      description: "Hugging Face model ID to deploy."
-    - name: modelcar-image
-      type: string
-      default: ""
-      description: >-
-        Optional explicit modelcar OCI image reference (e.g.
-        'quay.io/redhat-ai-services/modelcar-catalog:llama-3.2-1b-instruct',
-        with or without an 'oci://' scheme). When set, it is used verbatim
-        and the model-id -> catalog-tag derivation is skipped.
-    - name: huggingface-token
-      type: string
-      default: ""
-      description: >-
-        Unused by the modelcar-based deployment (kept for interface
-        compatibility with callers/pipelines that still pass it).
-    - name: valuesContent
-      type: string
-      default: ""
-      description: >-
-        Optional Helm values YAML. When set, gpu-advisor sizing is ignored;
-        for shared-GPU plans the planned nodeSelector is still enforced.
-    - name: gpu-count-override
-      type: string
-      default: ""
-      description: >-
-        Optional manual override for GPU count per replica. Only used
-        when deployment-options.json is not found on the workspace (e.g.
-        running deploy-model standalone, outside the full pipeline).
-    - name: hardwareProfileName
-      type: string
-      default: "gpu"
-      description: >-
-        Name of a pre-registered OpenShift AI HardwareProfile CR that
-        provides GPU/CPU/memory sizing. NOTE: chart 0.7.1 has a template
-        bug where setting Values.resources directly (bypassing
-        hardwareProfile) crashes rendering with a nil-pointer error, so
-        GPU sizing MUST go through a HardwareProfile. This means the
-        gpu-advisor's recommended GPU count is only actually honored if
-        a HardwareProfile with a matching GPU count exists - this Task
-        only warns (does not fail) on a mismatch since it cannot fully
-        verify RHOAI's per-request count-override behavior from here.
-    - name: hardwareProfileNamespace
-      type: string
-      default: "redhat-ods-applications"
-    - name: servingRuntimeName
-      type: string
-      default: ""
-      description: >-
-        Name of the ServingRuntime the InferenceService should reference.
-        This Task creates a "vLLM NVIDIA GPU ServingRuntime for KServe"
-        (the RHOAI NVIDIA GPU vLLM runtime) with this name in the target
-        namespace and sets the chart's servingRuntime.useExisting so the
-        chart does NOT create its own bespoke "...via Helm" runtime. When
-        empty (default), the runtime is named after releaseName, matching
-        the RHOAI dashboard convention where the ServingRuntime shares the
-        model's name. Set to a literal name to share one runtime across
-        models, or leave empty for one-per-model.
-    - name: servingRuntimeImage
-      type: string
-      default: "registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:ba060ec145e1b7ac3a3b25b89fc75f7d146746156990ff5858235eaa9d158e32"
-      description: >-
-        Container image for the "vLLM NVIDIA GPU ServingRuntime for
-        KServe". Defaults to the cluster's vLLM CUDA runtime template
-        image (Red Hat AI Inference Server / vLLM 0.24).
+  - name: sandbox-intake-uid
+    type: string
+    default: ''
+  - name: releaseName
+    type: string
+    description: The name for the Helm release.
+    default: granite-2b
+  - name: namespace
+    type: string
+    default: vllm
+  - name: chartUrl
+    type: string
+    default: https://redhat-ai-services.github.io/helm-charts/
+  - name: chartVersion
+    type: string
+    default: 0.7.1
+  - name: model-id
+    type: string
+    description: Hugging Face model ID to deploy.
+  - name: modelcar-image
+    type: string
+    default: ''
+    description: Optional explicit modelcar OCI image reference (e.g. 'quay.io/redhat-ai-services/modelcar-catalog:llama-3.2-1b-instruct',
+      with or without an 'oci://' scheme). When set, it is used verbatim and the model-id -> catalog-tag derivation
+      is skipped.
+  - name: modelcar-pull-secret-name
+    type: string
+    default: jaysonzhao-pull-secret
+    description: Source and target dockerconfigjson secret used to pull Quay-hosted ModelCars.
+  - name: modelcar-pull-secret-namespace
+    type: string
+    default: vllm
+    description: Namespace containing the source Quay pull secret.
+  - name: modelcar-puller-service-account
+    type: string
+    default: modelcar-puller
+    description: Dedicated service account attached to Quay-backed model predictors.
+  - name: gpu-count-override
+    type: string
+    default: ''
+    description: Optional manual override for GPU count per replica. Only used when deployment-options.json is not
+      found on the workspace (e.g. running deploy-model standalone, outside the full pipeline).
+  - name: hardwareProfileName
+    type: string
+    default: gpu
+    description: 'Name of a pre-registered OpenShift AI HardwareProfile CR that provides GPU/CPU/memory sizing.
+      NOTE: chart 0.7.1 has a template bug where setting Values.resources directly (bypassing hardwareProfile) crashes
+      rendering with a nil-pointer error, so GPU sizing MUST go through a HardwareProfile. This means the gpu-advisor''s
+      recommended GPU count is only actually honored if a HardwareProfile with a matching GPU count exists - this
+      Task only warns (does not fail) on a mismatch since it cannot fully verify RHOAI''s per-request count-override
+      behavior from here.'
+  - name: hardwareProfileNamespace
+    type: string
+    default: redhat-ods-applications
+  - name: servingRuntimeName
+    type: string
+    default: ''
+    description: Name of the ServingRuntime the InferenceService should reference. This Task creates a "vLLM NVIDIA
+      GPU ServingRuntime for KServe" (the RHOAI NVIDIA GPU vLLM runtime) with this name in the target namespace
+      and sets the chart's servingRuntime.useExisting so the chart does NOT create its own bespoke "...via Helm"
+      runtime. When empty (default), the runtime is named after releaseName, matching the RHOAI dashboard convention
+      where the ServingRuntime shares the model's name. Set to a literal name to share one runtime across models,
+      or leave empty for one-per-model.
+  - name: servingRuntimeImage
+    type: string
+    default: registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:ba060ec145e1b7ac3a3b25b89fc75f7d146746156990ff5858235eaa9d158e32
+    description: Container image for the "vLLM NVIDIA GPU ServingRuntime for KServe". Defaults to the cluster's
+      vLLM CUDA runtime template image (Red Hat AI Inference Server / vLLM 0.24).
+  - name: valuesContent
+    type: string
+    default: ''
+    description: Legacy inline values for sandbox compatibility only.
+  - name: valuesContentSecretName
+    type: string
+    default: modelops-no-values
+    description: Secret with optional values.yaml key for Helm values.
   workspaces:
-    - description: Shared workspace for storing benchmark/advisor results
-      name: shared-workspace
+  - description: Shared workspace for storing benchmark/advisor results
+    name: shared-workspace
   steps:
-    - name: prepare-values
-      image: registry.access.redhat.com/ubi9/python-311
-      imagePullPolicy: IfNotPresent
-      workingDir: $(workspaces.shared-workspace.path)
-      env:
-        - name: RELEASE_NAME
-          value: $(params.releaseName)
-        - name: MODEL_ID
-          value: $(params.model-id)
-        - name: MODELCAR_IMAGE
-          value: $(params.modelcar-image)
-        - name: HF_TOKEN
-          value: $(params.huggingface-token)
-        - name: VALUES_CONTENT
-          value: $(params.valuesContent)
-        - name: GPU_COUNT_OVERRIDE
-          value: $(params.gpu-count-override)
-        - name: HW_PROFILE_NAME
-          value: $(params.hardwareProfileName)
-        - name: HW_PROFILE_NAMESPACE
-          value: $(params.hardwareProfileNamespace)
-        - name: SERVING_RUNTIME_NAME
-          value: $(params.servingRuntimeName)
-        - name: RELEASE_NAME_FOR_SR
-          value: $(params.releaseName)
-      script: |
-        #!/usr/bin/env bash
-        set -euo pipefail
-        pip install -q requests pyyaml 2>&1 | grep -v "already satisfied" || true
-        python3 <<'PYEOF'
-        import json
-        import os
-        import sys
-        import requests
-        import yaml
+  - name: prepare-values
+    image: registry.access.redhat.com/ubi9/python-311
+    imagePullPolicy: IfNotPresent
+    workingDir: $(workspaces.shared-workspace.path)
+    env:
+    - name: RELEASE_NAME
+      value: $(params.releaseName)
+    - name: MODEL_ID
+      value: $(params.model-id)
+    - name: MODELCAR_IMAGE
+      value: $(params.modelcar-image)
+    - name: VALUES_CONTENT
+      value: $(params.valuesContent)
+    - name: GPU_COUNT_OVERRIDE
+      value: $(params.gpu-count-override)
+    - name: HW_PROFILE_NAME
+      value: $(params.hardwareProfileName)
+    - name: HW_PROFILE_NAMESPACE
+      value: $(params.hardwareProfileNamespace)
+    - name: SERVING_RUNTIME_NAME
+      value: $(params.servingRuntimeName)
+    - name: RELEASE_NAME_FOR_SR
+      value: $(params.releaseName)
+    - name: VALUES_SECRET_NAME
+      value: $(params.valuesContentSecretName)
+    script: "#!/usr/bin/env bash\nset -euo pipefail\nif [ -s /var/run/modelops-values/values.yaml ]; then export\
+      \ VALUES_CONTENT=\"$(cat /var/run/modelops-values/values.yaml)\"; fi\npip install -q requests pyyaml 2>&1\
+      \ | grep -v \"already satisfied\" || true\npython3 <<'PYEOF'\nimport json\nimport os\nimport sys\nimport requests\n\
+      import yaml\n\nrelease_name = os.environ[\"RELEASE_NAME\"]\nmodel_id = os.environ[\"MODEL_ID\"]\nmodelcar_image\
+      \ = os.environ.get(\"MODELCAR_IMAGE\", \"\").strip()\nvalues_content = os.environ.get(\"VALUES_CONTENT\",\
+      \ \"\")\ngpu_override = os.environ.get(\"GPU_COUNT_OVERRIDE\", \"\").strip()\nhw_profile_name = os.environ.get(\"\
+      HW_PROFILE_NAME\", \"\")\nhw_profile_namespace = os.environ.get(\"HW_PROFILE_NAMESPACE\", \"\")\n# When servingRuntimeName\
+      \ is empty, name the runtime after the\n# release (RHOAI convention: the ServingRuntime shares the model's\n\
+      # name). This MUST match the name the deploy step creates the\n# ServingRuntime under, so useExisting resolves\
+      \ correctly.\nserving_runtime_name = (\n    os.environ.get(\"SERVING_RUNTIME_NAME\", \"\").strip()\n    or\
+      \ os.environ.get(\"RELEASE_NAME_FOR_SR\", \"\").strip()\n)\n\nsharing_plan = {}\nif os.path.isfile(\"gpu-sharing-plan.json\"\
+      ):\n    try:\n        with open(\"gpu-sharing-plan.json\") as f:\n            sharing_plan = json.load(f)\n\
+      \    except Exception as e:\n        print(\"FATAL: could not parse gpu-sharing-plan.json: {}\".format(e),\
+      \ file=sys.stderr)\n        sys.exit(1)\nif sharing_plan.get(\"does_not_fit\"):\n    print(\"FATAL: GPU advisor\
+      \ blocked deployment: {}\".format(\n        sharing_plan.get(\"reason\", \"no safe GPU capacity\")), file=sys.stderr)\n\
+      \    sys.exit(1)\n\ndef enforce_shared_gpu_node(values):\n    if not sharing_plan.get(\"enabled\"):\n    \
+      \    return\n    node = (sharing_plan.get(\"node\") or \"\").strip()\n    if not node:\n        print(\"FATAL:\
+      \ shared-GPU plan has no target node.\", file=sys.stderr)\n        sys.exit(1)\n    selector = values.setdefault(\"\
+      nodeSelector\", {})\n    if not isinstance(selector, dict):\n        print(\"FATAL: Helm nodeSelector must\
+      \ be a mapping.\", file=sys.stderr)\n        sys.exit(1)\n    hostname_key = \"kubernetes.io/hostname\"\n\
+      \    selected = selector.get(hostname_key)\n    if selected and selected != node:\n        print(\"FATAL:\
+      \ caller nodeSelector pins {}={}, but the approved \"\n              \"GPU-sharing plan targets {}.\".format(hostname_key,\
+      \ selected, node), file=sys.stderr)\n        sys.exit(1)\n    selector[hostname_key] = node\n    print(\"\
+      Pinned shared-GPU deployment to planned node {}.\".format(node))\n\nif values_content.strip():\n    print(\"\
+      --- Using caller-supplied valuesContent (gpu-advisor sizing ignored) ---\")\n    values = yaml.safe_load(values_content)\n\
+      \    if values is None:\n        values = {}\n    if not isinstance(values, dict):\n        print(\"FATAL:\
+      \ valuesContent must be a YAML mapping.\", file=sys.stderr)\n        sys.exit(1)\n    enforce_shared_gpu_node(values)\n\
+      \    with open(\"deploy-values.yaml\", \"w\") as f:\n        yaml.dump(values, f, default_flow_style=False,\
+      \ sort_keys=False)\n    sys.exit(0)\n\ngpu_count = 1\ntp_size = 1\nvllm_flags = []\nsource = \"default (1\
+      \ GPU, no gpu-advisor output found)\"\n\nif gpu_override:\n    gpu_count = int(gpu_override)\n    tp_size\
+      \ = gpu_count\n    source = \"gpu-count-override param\"\nelif os.path.isfile(\"deployment-options.json\"\
+      ):\n    try:\n        with open(\"deployment-options.json\") as f:\n            data = json.load(f)\n    \
+      \    options = data.get(\"options\", [])\n        recommended = options[0] if options else None\n        if\
+      \ recommended and recommended.get(\"status\") == \"blocked\":\n            print(\"FATAL: gpu-advisor's top\
+      \ plan is BLOCKED; refusing to deploy.\", file=sys.stderr)\n            sys.exit(1)\n        if recommended:\n\
+      \            gpu_count = int(recommended.get(\"gpu_per_replica\", 1)) or 1\n            tp_size = int(recommended.get(\"\
+      topology\", {}).get(\"tp\", gpu_count)) or gpu_count\n            vllm_flags = recommended.get(\"vllm_flags\"\
+      , []) or []\n            source = \"gpu-advisor deployment-options.json ({})\".format(\n                recommended.get(\"\
+      name\", \"unknown option\")\n            )\n    except Exception as e:\n        print(\"WARNING: could not\
+      \ parse deployment-options.json: {}\".format(e))\n\nprint(\"--- Deriving Helm values ---\")\nprint(\"GPU count\
+      \ per replica: {} (source: {})\".format(gpu_count, source))\nprint(\"Tensor-parallel size: {}\".format(tp_size))\n\
+      print(\"vLLM flags from plan: {}\".format(vllm_flags))\n\n# --- Resolve model-id to a modelcar OCI tag and\
+      \ verify it exists. ---\n# The vllm-kserve chart has no \"download from Hugging Face at pod\n# startup\" mechanism;\
+      \ model.mode=uri expects a pre-built modelcar\n# image (or model.mode=s3 for self-hosted weights via\n# valuesContent).\
+      \ Try the short tag (last path segment) first, then\n# the full \"org--name\" form, matching the catalog's\
+      \ own convention.\nif modelcar_image:\n    # Explicit override: use it verbatim (normalise to an oci:// URI).\n\
+      \    bare = modelcar_image\n    for scheme in (\"oci://\", \"docker://\"):\n        if bare.startswith(scheme):\n\
+      \            bare = bare[len(scheme):]\n            break\n    modelcar_uri = \"oci://{}\".format(bare)\n\
+      \    print(\"--- Using explicit modelcar-image override: {} ---\".format(modelcar_uri))\nelse:\n    short_tag\
+      \ = model_id.split(\"/\")[-1].lower()\n    org_tag = model_id.lower().replace(\"/\", \"--\")\n    repo = \"\
+      redhat-ai-services/modelcar-catalog\"\n\n    def tag_exists(tag):\n        resp = requests.get(\n        \
+      \    \"https://quay.io/api/v1/repository/{}/tag/\".format(repo),\n            params={\"specificTag\": tag},\
+      \ timeout=30,\n        )\n        if resp.status_code != 200:\n            return False\n        return bool(resp.json().get(\"\
+      tags\"))\n\n    modelcar_tag = None\n    for candidate in (short_tag, org_tag):\n        print(\"  Checking\
+      \ modelcar catalog for tag '{}'...\".format(candidate))\n        if tag_exists(candidate):\n            modelcar_tag\
+      \ = candidate\n            break\n\n    if not modelcar_tag:\n        print(\n            \"FATAL: no modelcar\
+      \ image found for '{}' (tried tags '{}' \"\n            \"and '{}') in quay.io/{}. This model isn't in the\
+      \ \"\n            \"prebuilt catalog - either request it be added, set the \"\n            \"'modelcar-image'\
+      \ param to an explicit OCI ref, or \"\n            \"override deployment entirely via the 'valuesContent'\
+      \ \"\n            \"param (e.g. model.mode=s3 pointing at your own \"\n            \"MinIO/S3-hosted weights).\"\
+      .format(\n                model_id, short_tag, org_tag, repo\n            ),\n            file=sys.stderr,\n\
+      \        )\n        sys.exit(1)\n\n    modelcar_uri = \"oci://quay.io/{}:{}\".format(repo, modelcar_tag)\n\
+      print(\"--- Using modelcar image: {} ---\".format(modelcar_uri))\n\n# Base vLLM args; caller-supplied flags\
+      \ (from the approved plan)\n# take precedence over these defaults on exact key collision.\nbase_args = {\"\
+      --gpu-memory-utilization\": \"0.90\"}\nplan_args = {}\npassthrough_flags = []\nfor flag in vllm_flags:\n \
+      \   if flag.startswith(\"--\") and \"=\" in flag:\n        key, val = flag.split(\"=\", 1)\n        plan_args[key]\
+      \ = val\n    else:\n        passthrough_flags.append(flag)\nbase_args.update(plan_args)\nif tp_size > 1:\n\
+      \    base_args[\"--tensor-parallel-size\"] = str(tp_size)\n\nmodel_args = [\"{}={}\".format(k, v) for k, v\
+      \ in base_args.items()]\nmodel_args.extend(passthrough_flags)\n\nvalues = {\n    \"deploymentMode\": \"RawDeployment\"\
+      ,\n    \"servingTopology\": \"singleNode\",\n    # NOTE: chart 0.7.1 has a template bug - explicitly setting\n\
+      \    # Values.resources crashes rendering with a nil-pointer error\n    # ({{- with .Values.resources }} rebinds\
+      \ \".\" so the nested\n    # \".Values.resources\" reference inside is undefined). GPU/CPU/\n    # memory\
+      \ sizing therefore MUST go through a HardwareProfile\n    # instead of a raw resources block.\n    \"hardwareProfile\"\
+      : {\n        \"name\": hw_profile_name,\n        \"namespace\": hw_profile_namespace,\n    },\n    # Without\
+      \ this, Helm's fullname template appends \"-vllm-kserve\"\n    # to releaseName whenever releaseName doesn't\
+      \ already contain\n    # the chart name (e.g. \"granite-2b\" -> \"granite-2b-vllm-kserve\"),\n    # breaking\
+      \ every downstream assumption (oc wait target, the\n    # pipeline's security-scan/benchmark \"target\" hostname,\
+      \ etc.)\n    # that the InferenceService/predictor is named exactly releaseName.\n    \"inferenceService\"\
+      : {\"name\": release_name},\n    \"model\": {\n        \"mode\": \"uri\",\n        \"uri\": modelcar_uri,\n\
+      \        \"args\": model_args,\n    },\n    \"scaling\": {\n        \"minReplicas\": 1,\n        \"maxReplicas\"\
+      : 1,\n        # Use Recreate (not the chart default RollingUpdate) for the\n        # predictor Deployment.\
+      \ This is a single-replica GPU\n        # deployment (minReplicas==maxReplicas==1), so two pods can\n    \
+      \    # never run at once anyway - and on a single-GPU node a\n        # rolling update DEADLOCKS: the old\
+      \ pod holds the only GPU\n        # and won't terminate until the new pod is Ready, but the\n        # new\
+      \ pod can't schedule without a free GPU. Recreate tears\n        # the old pod down first, so any pod-spec\
+      \ change (notably\n        # KServe re-rendering the podspec when we toggle the\n        # enable-auth annotation\
+      \ below) rolls cleanly.\n        \"rawDeployment\": {\"deploymentStrategy\": {\"type\": \"Recreate\"}},\n\
+      \    },\n}\n\n# Point the InferenceService at the \"vLLM NVIDIA GPU ServingRuntime\n# for KServe\" (the RHOAI\
+      \ NVIDIA GPU vLLM runtime) that the deploy\n# step creates in this namespace, instead of the chart's own\n\
+      # bespoke \"...via Helm\" runtime. NOTE: chart 0.7.1 has a guard bug\n# ({{ if not (quote .Values.servingRuntime.useExisting\
+      \ | empty) }}\n# is always true because quote never yields an empty string), so\n# the chart STILL renders\
+      \ its own orphan ServingRuntime even when\n# useExisting is set - the deploy step deletes that orphan\n# afterwards.\
+      \ The InferenceService itself correctly references\n# useExisting.\nif serving_runtime_name:\n    values[\"\
+      servingRuntime\"] = {\"useExisting\": serving_runtime_name}\n\nenforce_shared_gpu_node(values)\n\nwith open(\"\
+      deploy-values.yaml\", \"w\") as f:\n    yaml.dump(values, f, default_flow_style=False, sort_keys=False)\n\n\
+      with open(\"gpu-count-required.txt\", \"w\") as f:\n    f.write(str(gpu_count))\n\nprint(\"--- Generated deploy-values.yaml\
+      \ ---\")\nprint(open(\"deploy-values.yaml\").read())\nPYEOF\n"
+    volumeMounts:
+    - name: model-values
+      mountPath: /var/run/modelops-values
+      readOnly: true
+  - name: prepare-quay-pull-secret
+    image: quay.io/jhurlocker/deploy-model-task-helm-oc:latest
+    imagePullPolicy: IfNotPresent
+    env:
+    - name: MODELCAR_IMAGE
+      value: $(params.modelcar-image)
+    - name: TARGET_NAMESPACE
+      value: $(params.namespace)
+    - name: SOURCE_SECRET_NAME
+      value: $(params.modelcar-pull-secret-name)
+    - name: SOURCE_SECRET_NAMESPACE
+      value: $(params.modelcar-pull-secret-namespace)
+    - name: PULLER_SERVICE_ACCOUNT
+      value: $(params.modelcar-puller-service-account)
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
 
-        release_name = os.environ["RELEASE_NAME"]
-        model_id = os.environ["MODEL_ID"]
-        modelcar_image = os.environ.get("MODELCAR_IMAGE", "").strip()
-        values_content = os.environ.get("VALUES_CONTENT", "")
-        gpu_override = os.environ.get("GPU_COUNT_OVERRIDE", "").strip()
-        hw_profile_name = os.environ.get("HW_PROFILE_NAME", "")
-        hw_profile_namespace = os.environ.get("HW_PROFILE_NAMESPACE", "")
-        # When servingRuntimeName is empty, name the runtime after the
-        # release (RHOAI convention: the ServingRuntime shares the model's
-        # name). This MUST match the name the deploy step creates the
-        # ServingRuntime under, so useExisting resolves correctly.
-        serving_runtime_name = (
-            os.environ.get("SERVING_RUNTIME_NAME", "").strip()
-            or os.environ.get("RELEASE_NAME_FOR_SR", "").strip()
-        )
+      IMAGE_REF="${MODELCAR_IMAGE#oci://}"
+      case "$IMAGE_REF" in
+        quay.io/*) ;;
+        *) echo "ModelCar is not hosted on Quay; skipping Quay pull-secret setup."; exit 0 ;;
+      esac
 
-        sharing_plan = {}
-        if os.path.isfile("gpu-sharing-plan.json"):
-            try:
-                with open("gpu-sharing-plan.json") as f:
-                    sharing_plan = json.load(f)
-            except Exception as e:
-                print("FATAL: could not parse gpu-sharing-plan.json: {}".format(e), file=sys.stderr)
-                sys.exit(1)
-        if sharing_plan.get("does_not_fit"):
-            print("FATAL: GPU advisor blocked deployment: {}".format(
-                sharing_plan.get("reason", "no safe GPU capacity")), file=sys.stderr)
-            sys.exit(1)
+      echo "Preparing scoped Quay pull access in namespace [$TARGET_NAMESPACE]..."
+      umask 077
+      CONFIG_FILE="$(mktemp)"
+      trap 'rm -f "$CONFIG_FILE"' EXIT
+      oc get secret "$SOURCE_SECRET_NAME" -n "$SOURCE_SECRET_NAMESPACE" \
+        -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d > "$CONFIG_FILE"
+      if [ ! -s "$CONFIG_FILE" ]; then
+        echo "ERROR: source Quay pull secret [$SOURCE_SECRET_NAME] has no dockerconfigjson data." >&2
+        exit 1
+      fi
 
-        def enforce_shared_gpu_node(values):
-            if not sharing_plan.get("enabled"):
-                return
-            node = (sharing_plan.get("node") or "").strip()
-            if not node:
-                print("FATAL: shared-GPU plan has no target node.", file=sys.stderr)
-                sys.exit(1)
-            selector = values.setdefault("nodeSelector", {})
-            if not isinstance(selector, dict):
-                print("FATAL: Helm nodeSelector must be a mapping.", file=sys.stderr)
-                sys.exit(1)
-            hostname_key = "kubernetes.io/hostname"
-            selected = selector.get(hostname_key)
-            if selected and selected != node:
-                print("FATAL: caller nodeSelector pins {}={}, but the approved "
-                      "GPU-sharing plan targets {}.".format(hostname_key, selected, node), file=sys.stderr)
-                sys.exit(1)
-            selector[hostname_key] = node
-            print("Pinned shared-GPU deployment to planned node {}.".format(node))
-
-        if values_content.strip():
-            print("--- Using caller-supplied valuesContent (gpu-advisor sizing ignored) ---")
-            values = yaml.safe_load(values_content)
-            if values is None:
-                values = {}
-            if not isinstance(values, dict):
-                print("FATAL: valuesContent must be a YAML mapping.", file=sys.stderr)
-                sys.exit(1)
-            enforce_shared_gpu_node(values)
-            with open("deploy-values.yaml", "w") as f:
-                yaml.dump(values, f, default_flow_style=False, sort_keys=False)
-            sys.exit(0)
-
-        gpu_count = 1
-        tp_size = 1
-        vllm_flags = []
-        source = "default (1 GPU, no gpu-advisor output found)"
-
-        if gpu_override:
-            gpu_count = int(gpu_override)
-            tp_size = gpu_count
-            source = "gpu-count-override param"
-        elif os.path.isfile("deployment-options.json"):
-            try:
-                with open("deployment-options.json") as f:
-                    data = json.load(f)
-                options = data.get("options", [])
-                recommended = options[0] if options else None
-                if recommended and recommended.get("status") == "blocked":
-                    print("FATAL: gpu-advisor's top plan is BLOCKED; refusing to deploy.", file=sys.stderr)
-                    sys.exit(1)
-                if recommended:
-                    gpu_count = int(recommended.get("gpu_per_replica", 1)) or 1
-                    tp_size = int(recommended.get("topology", {}).get("tp", gpu_count)) or gpu_count
-                    vllm_flags = recommended.get("vllm_flags", []) or []
-                    source = "gpu-advisor deployment-options.json ({})".format(
-                        recommended.get("name", "unknown option")
-                    )
-            except Exception as e:
-                print("WARNING: could not parse deployment-options.json: {}".format(e))
-
-        print("--- Deriving Helm values ---")
-        print("GPU count per replica: {} (source: {})".format(gpu_count, source))
-        print("Tensor-parallel size: {}".format(tp_size))
-        print("vLLM flags from plan: {}".format(vllm_flags))
-
-        # --- Resolve model-id to a modelcar OCI tag and verify it exists. ---
-        # The vllm-kserve chart has no "download from Hugging Face at pod
-        # startup" mechanism; model.mode=uri expects a pre-built modelcar
-        # image (or model.mode=s3 for self-hosted weights via
-        # valuesContent). Try the short tag (last path segment) first, then
-        # the full "org--name" form, matching the catalog's own convention.
-        if modelcar_image:
-            # Explicit override: use it verbatim (normalise to an oci:// URI).
-            bare = modelcar_image
-            for scheme in ("oci://", "docker://"):
-                if bare.startswith(scheme):
-                    bare = bare[len(scheme):]
-                    break
-            modelcar_uri = "oci://{}".format(bare)
-            print("--- Using explicit modelcar-image override: {} ---".format(modelcar_uri))
-        else:
-            short_tag = model_id.split("/")[-1].lower()
-            org_tag = model_id.lower().replace("/", "--")
-            repo = "redhat-ai-services/modelcar-catalog"
-
-            def tag_exists(tag):
-                resp = requests.get(
-                    "https://quay.io/api/v1/repository/{}/tag/".format(repo),
-                    params={"specificTag": tag}, timeout=30,
-                )
-                if resp.status_code != 200:
-                    return False
-                return bool(resp.json().get("tags"))
-
-            modelcar_tag = None
-            for candidate in (short_tag, org_tag):
-                print("  Checking modelcar catalog for tag '{}'...".format(candidate))
-                if tag_exists(candidate):
-                    modelcar_tag = candidate
-                    break
-
-            if not modelcar_tag:
-                print(
-                    "FATAL: no modelcar image found for '{}' (tried tags '{}' "
-                    "and '{}') in quay.io/{}. This model isn't in the "
-                    "prebuilt catalog - either request it be added, set the "
-                    "'modelcar-image' param to an explicit OCI ref, or "
-                    "override deployment entirely via the 'valuesContent' "
-                    "param (e.g. model.mode=s3 pointing at your own "
-                    "MinIO/S3-hosted weights).".format(
-                        model_id, short_tag, org_tag, repo
-                    ),
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-
-            modelcar_uri = "oci://quay.io/{}:{}".format(repo, modelcar_tag)
-        print("--- Using modelcar image: {} ---".format(modelcar_uri))
-
-        # Base vLLM args; caller-supplied flags (from the approved plan)
-        # take precedence over these defaults on exact key collision.
-        base_args = {"--gpu-memory-utilization": "0.90"}
-        plan_args = {}
-        passthrough_flags = []
-        for flag in vllm_flags:
-            if flag.startswith("--") and "=" in flag:
-                key, val = flag.split("=", 1)
-                plan_args[key] = val
-            else:
-                passthrough_flags.append(flag)
-        base_args.update(plan_args)
-        if tp_size > 1:
-            base_args["--tensor-parallel-size"] = str(tp_size)
-
-        model_args = ["{}={}".format(k, v) for k, v in base_args.items()]
-        model_args.extend(passthrough_flags)
-
-        values = {
-            "deploymentMode": "RawDeployment",
-            "servingTopology": "singleNode",
-            # NOTE: chart 0.7.1 has a template bug - explicitly setting
-            # Values.resources crashes rendering with a nil-pointer error
-            # ({{- with .Values.resources }} rebinds "." so the nested
-            # ".Values.resources" reference inside is undefined). GPU/CPU/
-            # memory sizing therefore MUST go through a HardwareProfile
-            # instead of a raw resources block.
-            "hardwareProfile": {
-                "name": hw_profile_name,
-                "namespace": hw_profile_namespace,
-            },
-            # Without this, Helm's fullname template appends "-vllm-kserve"
-            # to releaseName whenever releaseName doesn't already contain
-            # the chart name (e.g. "granite-2b" -> "granite-2b-vllm-kserve"),
-            # breaking every downstream assumption (oc wait target, the
-            # pipeline's security-scan/benchmark "target" hostname, etc.)
-            # that the InferenceService/predictor is named exactly releaseName.
-            "inferenceService": {"name": release_name},
-            "model": {
-                "mode": "uri",
-                "uri": modelcar_uri,
-                "args": model_args,
-            },
-            "scaling": {
-                "minReplicas": 1,
-                "maxReplicas": 1,
-                # Use Recreate (not the chart default RollingUpdate) for the
-                # predictor Deployment. This is a single-replica GPU
-                # deployment (minReplicas==maxReplicas==1), so two pods can
-                # never run at once anyway - and on a single-GPU node a
-                # rolling update DEADLOCKS: the old pod holds the only GPU
-                # and won't terminate until the new pod is Ready, but the
-                # new pod can't schedule without a free GPU. Recreate tears
-                # the old pod down first, so any pod-spec change (notably
-                # KServe re-rendering the podspec when we toggle the
-                # enable-auth annotation below) rolls cleanly.
-                "rawDeployment": {"deploymentStrategy": {"type": "Recreate"}},
-            },
-        }
-
-        # Point the InferenceService at the "vLLM NVIDIA GPU ServingRuntime
-        # for KServe" (the RHOAI NVIDIA GPU vLLM runtime) that the deploy
-        # step creates in this namespace, instead of the chart's own
-        # bespoke "...via Helm" runtime. NOTE: chart 0.7.1 has a guard bug
-        # ({{ if not (quote .Values.servingRuntime.useExisting | empty) }}
-        # is always true because quote never yields an empty string), so
-        # the chart STILL renders its own orphan ServingRuntime even when
-        # useExisting is set - the deploy step deletes that orphan
-        # afterwards. The InferenceService itself correctly references
-        # useExisting.
-        if serving_runtime_name:
-            values["servingRuntime"] = {"useExisting": serving_runtime_name}
-
-        enforce_shared_gpu_node(values)
-
-        with open("deploy-values.yaml", "w") as f:
-            yaml.dump(values, f, default_flow_style=False, sort_keys=False)
-
-        with open("gpu-count-required.txt", "w") as f:
-            f.write(str(gpu_count))
-
-        print("--- Generated deploy-values.yaml ---")
-        print(open("deploy-values.yaml").read())
-        PYEOF
-
-    - name: deploy
-      image: quay.io/jhurlocker/deploy-model-task-helm-oc:latest
-      imagePullPolicy: IfNotPresent
-      workingDir: $(workspaces.shared-workspace.path)
-      script: |
-        #!/usr/bin/env bash
-        set -euo pipefail
-
-        mkdir -p ~/bin
-        export PATH=$PATH:~/bin
-
-        echo "oc/kubectl available. Version: $(oc version --client)"
-        echo "Helm available. Version: $(helm version --short)"
-
-        echo "Adding Helm repository..."
-        helm repo add redhat-ai-services "$(params.chartUrl)"
-        helm repo update
-
-        # Create the "vLLM NVIDIA GPU ServingRuntime for KServe" (the RHOAI
-        # NVIDIA GPU vLLM runtime) in the target namespace. KServe resolves
-        # an InferenceService's spec.predictor.model.runtime against a
-        # ServingRuntime of that name in the SAME namespace, so the runtime
-        # must exist here before the chart's InferenceService references it
-        # via servingRuntime.useExisting. Applied idempotently so the
-        # spec/image stay current on every run. Name defaults to releaseName
-        # (RHOAI convention: the ServingRuntime shares the model's name).
-        SR_NAME="$(params.servingRuntimeName)"
-        [ -z "$SR_NAME" ] && SR_NAME="$(params.releaseName)"
-        SR_IMAGE="$(params.servingRuntimeImage)"
-        echo "Applying ServingRuntime [$SR_NAME] (image: $SR_IMAGE) to namespace [$(params.namespace)]..."
-        cat <<EOF | oc apply -n "$(params.namespace)" -f -
-        apiVersion: serving.kserve.io/v1alpha1
-        kind: ServingRuntime
-        metadata:
-          name: ${SR_NAME}
-          annotations:
-            opendatahub.io/apiProtocol: REST
-            opendatahub.io/recommended-accelerators: '["nvidia.com/gpu"]'
-            opendatahub.io/runtime-version: v0.24.0
-            opendatahub.io/serving-runtime-scope: global
-            opendatahub.io/template-display-name: vLLM NVIDIA GPU ServingRuntime for KServe
-            opendatahub.io/template-name: vllm-cuda-runtime-template
-            openshift.io/display-name: vLLM NVIDIA GPU ServingRuntime for KServe
-          labels:
-            opendatahub.io/dashboard: 'true'
-        spec:
-          annotations:
-            prometheus.io/path: /metrics
-            prometheus.io/port: '8080'
-          containers:
-            - args:
-                - '--port=8080'
-                - '--model=/mnt/models'
-                - '--served-model-name={{.Name}}'
-              command:
-                - python
-                - '-m'
-                - vllm.entrypoints.openai.api_server
-              env:
-                - name: HF_HOME
-                  value: /tmp/hf_home
-              image: '${SR_IMAGE}'
-              name: kserve-container
-              ports:
-                - containerPort: 8080
-                  protocol: TCP
-          multiModel: false
-          supportedModelFormats:
-            - autoSelect: true
-              name: vLLM
-        EOF
-
-        echo "--- Helm values to be applied ---"
-        cat deploy-values.yaml
-        echo "----------------------------------"
-
-        REQUIRED_GPUS="$(cat gpu-count-required.txt 2>/dev/null || echo 1)"
-        HW_NAME="$(params.hardwareProfileName)"
-        HW_NS="$(params.hardwareProfileNamespace)"
-
-        # The ODH InferenceService webhook rejects a missing HardwareProfile
-        # name. If the requested CR is gone (this cluster ships "gpu", not
-        # "gpu-profile"), pick the first profile in HW_NS that requests a GPU.
-        profile_gpu_id() {
-          oc get hardwareprofile "$1" -n "$HW_NS" -o jsonpath='{.spec.identifiers[?(@.identifier=="nvidia.com/gpu")].identifier}' 2>/dev/null || true
-        }
-        RESOLVED=""
-        if [ -n "$HW_NAME" ] && [ -n "$(profile_gpu_id "$HW_NAME")" ]; then
-          RESOLVED="$HW_NAME"
-        else
-          if [ -n "$HW_NAME" ]; then
-            echo "HardwareProfile [$HW_NAME] not found (or has no nvidia.com/gpu) in [$HW_NS]; searching for a GPU profile..."
-          fi
-          for cand in $(oc get hardwareprofile -n "$HW_NS" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
-            if [ -n "$(profile_gpu_id "$cand")" ]; then
-              RESOLVED="$cand"
-              break
-            fi
-          done
-        fi
-        if [ -z "$RESOLVED" ]; then
-          echo "ERROR: no HardwareProfile with identifier nvidia.com/gpu in namespace [$HW_NS]."
-          echo "Create one (OpenShift AI Dashboard -> Settings -> Hardware profiles) or pass hardware-profile-name."
-          exit 1
-        fi
-        if [ "$RESOLVED" != "$HW_NAME" ]; then
-          echo "Using HardwareProfile [$RESOLVED] in [$HW_NS] instead of [$HW_NAME]."
-          awk -v new="$RESOLVED" '
-            BEGIN { hp=0 }
-            $1=="hardwareProfile:" { hp=1 }
-            hp && $1=="name:" { sub(/name:[[:space:]].*/, "name: " new); hp=0 }
-            { print }
-          ' deploy-values.yaml > deploy-values.yaml.resolved
-          mv deploy-values.yaml.resolved deploy-values.yaml
-          echo "--- Helm values after HardwareProfile resolve ---"
-          cat deploy-values.yaml
-        fi
-
-        PROFILE_DEFAULT_GPU="$(oc get hardwareprofile "$RESOLVED" -n "$HW_NS" -o jsonpath='{.spec.identifiers[?(@.identifier=="nvidia.com/gpu")].defaultCount}' 2>/dev/null || true)"
-        if [ -z "$PROFILE_DEFAULT_GPU" ]; then
-          echo "WARNING: could not read GPU defaultCount from HardwareProfile [$RESOLVED] in [$HW_NS]. Skipping GPU-count cross-check."
-        else
-          echo "HardwareProfile [$RESOLVED] default GPU count: $PROFILE_DEFAULT_GPU (plan requires: $REQUIRED_GPUS)"
-          if [ "$PROFILE_DEFAULT_GPU" != "$REQUIRED_GPUS" ]; then
-            echo "WARNING: HardwareProfile [$RESOLVED]'s default GPU count ($PROFILE_DEFAULT_GPU) does not match the gpu-advisor plan's requirement ($REQUIRED_GPUS). The deployed pod will get whatever the HardwareProfile provides, NOT necessarily what the plan recommended. Register/select a HardwareProfile matching the plan's GPU count, or override via 'valuesContent'."
-          fi
-        fi
-
-        echo "Deploying release [$(params.releaseName)] to namespace [$(params.namespace)]"
-        helm upgrade --install \
-          "$(params.releaseName)" \
-          redhat-ai-services/vllm-kserve \
-          --version "$(params.chartVersion)" \
-          --namespace "$(params.namespace)" \
-          -f deploy-values.yaml
-
-        # Chart guard bug: even with servingRuntime.useExisting set, the
-        # chart still renders its own bespoke "<release>-vllm-kserve"
-        # ServingRuntime ("vLLM ServingRuntime for KServe via Helm"). The
-        # InferenceService correctly references useExisting instead, so
-        # this chart-created runtime is an unused orphan that just clutters
-        # the RHOAI dashboard - delete it so only the intended runtime
-        # (e.g. "vLLM NVIDIA GPU ServingRuntime for KServe") remains.
-        if [ -n "$SR_NAME" ]; then
-          ORPHAN_SR="$(params.releaseName)-vllm-kserve"
-          if [ "$ORPHAN_SR" != "$SR_NAME" ] && oc get servingruntime "$ORPHAN_SR" -n "$(params.namespace)" >/dev/null 2>&1; then
-            echo "Deleting chart-created orphan ServingRuntime [$ORPHAN_SR] (InferenceService uses [$SR_NAME] instead)..."
-            oc delete servingruntime "$ORPHAN_SR" -n "$(params.namespace)" --ignore-not-found || true
-          fi
-        fi
-
-        # Chart bug: templates/inferenceservice.yaml unconditionally sets
-        # security.opendatahub.io/enable-auth: "true" regardless of the
-        # endpoint.auth.enabled value. On this deployment mode (KServe
-        # RawDeployment) that annotation controls whether a
-        # kube-rbac-proxy sidecar is injected in front of the predictor,
-        # requiring a valid Kubernetes bearer token for every request.
-        # This model doesn't require that, and downstream security-scan/
-        # benchmark tasks don't supply one - so disable it immediately,
-        # racing the KServe controller's first reconcile (best-effort).
-        echo "Disabling enforced predictor auth (chart always enables it)..."
-        oc annotate inferenceservice "$(params.releaseName)" \
-          --namespace "$(params.namespace)" \
-          security.opendatahub.io/enable-auth=false --overwrite || true
-
-        # Actively drive the deployment to a Ready state. We can't just
-        # `oc wait` first and recover afterwards, because the failure
-        # mode we need to handle (an auth-sidecar pod holding the only GPU
-        # while its replacement can't schedule) happens DURING the initial
-        # rollout - so `oc wait` would block on the very deadlock we need
-        # to break. Instead, loop: (re)assert auth=false, break any
-        # single-GPU rollout deadlock by scaling superseded ReplicaSets to
-        # zero, and poll until the InferenceService is Ready.
-        #
-        # Do NOT gate on kube-rbac-proxy disappearing. ODH injects that
-        # sidecar on 8443; the predictor Service still targets vLLM on
-        # 8080, so in-cluster scans/benchmarks succeed without a token
-        # even if the controller never strips the sidecar.
-        PREDICTOR_DEPLOY="$(params.releaseName)-predictor"
-        NS="$(params.namespace)"
-
-        has_auth_sidecar() {
-          local containers
-          containers="$(oc get deployment "$PREDICTOR_DEPLOY" -n "$NS" \
-            -o jsonpath='{.spec.template.spec.containers[*].name}' 2>/dev/null || true)"
-          [[ "$containers" == *kube-rbac-proxy* ]]
-        }
-
-        is_ready() {
-          [ "$(oc get inferenceservice "$(params.releaseName)" -n "$NS" \
-            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" == "True" ]
-        }
-
-        echo "Waiting for InferenceService [$(params.releaseName)] to be Ready..."
-        # Model downloads (OCI modelcar pull) can take several minutes, and
-        # with Recreate a spec change means a second pull, so allow ample time.
-        DEADLINE=$(( $(date +%s) + 1500 ))
-        LAST_ANNOTATE=0
-        while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-          if is_ready; then
-            echo "InferenceService [$(params.releaseName)] is Ready."
-            break
-          fi
-
-          # Re-assert the annotation if the sidecar is (still) present. The
-          # KServe controller may have re-added it on its first reconcile
-          # after helm install (race), or reverted our earlier annotate.
-          if has_auth_sidecar && [ "$(( $(date +%s) - LAST_ANNOTATE ))" -ge 20 ]; then
-            echo "  Auth sidecar present - (re)asserting enable-auth=false..."
-            oc annotate inferenceservice "$(params.releaseName)" \
-              --namespace "$NS" \
-              security.opendatahub.io/enable-auth=false --overwrite || true
-            LAST_ANNOTATE=$(date +%s)
-          fi
-
-          # Break a single-GPU rollout deadlock: scale every superseded
-          # (non-newest) predictor ReplicaSet that still wants pods down to
-          # 0, freeing the GPU for the newest ReplicaSet's pod.
-          NEWEST_RS="$(oc get replicaset -n "$NS" \
-            -l "serving.kserve.io/inferenceservice=$(params.releaseName),component=predictor" \
-            --sort-by=.metadata.creationTimestamp \
-            -o jsonpath='{.items[-1:].metadata.name}' 2>/dev/null || true)"
-          for RS in $(oc get replicaset -n "$NS" \
-            -l "serving.kserve.io/inferenceservice=$(params.releaseName),component=predictor" \
-            -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true); do
-            if [ -n "$NEWEST_RS" ] && [ "$RS" != "$NEWEST_RS" ]; then
-              DESIRED="$(oc get replicaset "$RS" -n "$NS" -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)"
-              if [ "$DESIRED" != "0" ]; then
-                echo "  Scaling down superseded ReplicaSet [$RS] to unblock single-GPU rollout..."
-                oc scale replicaset "$RS" -n "$NS" --replicas=0 || true
-              fi
-            fi
-          done
-
-          sleep 10
-        done
-
-        if ! is_ready; then
-          echo "ERROR: InferenceService [$(params.releaseName)] did not become Ready within the timeout." >&2
-          oc get inferenceservice "$(params.releaseName)" -n "$NS" -o yaml >&2 || true
-          oc get pods -n "$NS" -l "serving.kserve.io/inferenceservice=$(params.releaseName)" >&2 || true
-          exit 1
-        fi
-
-        if has_auth_sidecar; then
-          echo "WARNING: leftover kube-rbac-proxy sidecar is still on the predictor Deployment."
-          echo "The predictor Service targets port 8080 (vLLM), so in-cluster scans/benchmarks do not need a token."
-        else
-          echo "Predictor is Ready and serving without an auth sidecar - no bearer token required."
-        fi
+      oc create secret generic "$SOURCE_SECRET_NAME" -n "$TARGET_NAMESPACE" \
+        --type=kubernetes.io/dockerconfigjson \
+        --from-file=.dockerconfigjson="$CONFIG_FILE" \
+        --dry-run=client -o yaml | oc apply -f - >/dev/null
+      oc create serviceaccount "$PULLER_SERVICE_ACCOUNT" -n "$TARGET_NAMESPACE" \
+        --dry-run=client -o yaml | oc apply -f - >/dev/null
+      oc patch serviceaccount "$PULLER_SERVICE_ACCOUNT" -n "$TARGET_NAMESPACE" \
+        --type=merge -p "{\"imagePullSecrets\":[{\"name\":\"$SOURCE_SECRET_NAME\"}]}" >/dev/null
+      echo "Quay pull secret is attached to service account [$PULLER_SERVICE_ACCOUNT]."
+  - name: deploy
+    image: quay.io/jhurlocker/deploy-model-task-helm-oc:latest
+    imagePullPolicy: IfNotPresent
+    env:
+    - name: SANDBOX_INTAKE_UID
+      value: $(params.sandbox-intake-uid)
+    - name: MODELCAR_IMAGE
+      value: $(params.modelcar-image)
+    - name: PULLER_SERVICE_ACCOUNT
+      value: $(params.modelcar-puller-service-account)
+    workingDir: $(workspaces.shared-workspace.path)
+    script: "#!/usr/bin/env bash\nset -euo pipefail\n\nmkdir -p ~/bin\nexport PATH=$PATH:~/bin\n\necho \"oc/kubectl\
+      \ available. Version: $(oc version --client)\"\necho \"Helm available. Version: $(helm version --short)\"\n\
+      \necho \"Adding Helm repository...\"\nhelm repo add redhat-ai-services \"$(params.chartUrl)\"\nhelm repo update\n\
+      \n# Create the \"vLLM NVIDIA GPU ServingRuntime for KServe\" (the RHOAI\n# NVIDIA GPU vLLM runtime) in the\
+      \ target namespace. KServe resolves\n# an InferenceService's spec.predictor.model.runtime against a\n# ServingRuntime\
+      \ of that name in the SAME namespace, so the runtime\n# must exist here before the chart's InferenceService\
+      \ references it\n# via servingRuntime.useExisting. Applied idempotently so the\n# spec/image stay current\
+      \ on every run. Name defaults to releaseName\n# (RHOAI convention: the ServingRuntime shares the model's name).\n\
+      SR_NAME=\"$(params.servingRuntimeName)\"\n[ -z \"$SR_NAME\" ] && SR_NAME=\"$(params.releaseName)\"\nSR_IMAGE=\"\
+      $(params.servingRuntimeImage)\"\necho \"Applying ServingRuntime [$SR_NAME] (image: $SR_IMAGE) to namespace\
+      \ [$(params.namespace)]...\"\ncat <<EOF | oc apply -n \"$(params.namespace)\" -f -\napiVersion: serving.kserve.io/v1alpha1\n\
+      kind: ServingRuntime\nmetadata:\n  name: ${SR_NAME}\n  annotations:\n    opendatahub.io/apiProtocol: REST\n\
+      \    opendatahub.io/recommended-accelerators: '[\"nvidia.com/gpu\"]'\n    opendatahub.io/runtime-version:\
+      \ v0.24.0\n    opendatahub.io/serving-runtime-scope: global\n    opendatahub.io/template-display-name: vLLM\
+      \ NVIDIA GPU ServingRuntime for KServe\n    opendatahub.io/template-name: vllm-cuda-runtime-template\n   \
+      \ openshift.io/display-name: vLLM NVIDIA GPU ServingRuntime for KServe\n  labels:\n    opendatahub.io/dashboard:\
+      \ 'true'\nspec:\n  annotations:\n    prometheus.io/path: /metrics\n    prometheus.io/port: '8080'\n  containers:\n\
+      \    - args:\n        - '--port=8080'\n        - '--model=/mnt/models'\n        - '--served-model-name={{.Name}}'\n\
+      \      command:\n        - python\n        - '-m'\n        - vllm.entrypoints.openai.api_server\n      env:\n\
+      \        - name: HF_HOME\n          value: /tmp/hf_home\n      image: '${SR_IMAGE}'\n      name: kserve-container\n\
+      \      ports:\n        - containerPort: 8080\n          protocol: TCP\n  multiModel: false\n  supportedModelFormats:\n\
+      \    - autoSelect: true\n      name: vLLM\nEOF\n\necho \"--- Helm values to be applied ---\"\ncat deploy-values.yaml\n\
+      echo \"----------------------------------\"\n\nREQUIRED_GPUS=\"$(cat gpu-count-required.txt 2>/dev/null ||\
+      \ echo 1)\"\nHW_NAME=\"$(params.hardwareProfileName)\"\nHW_NS=\"$(params.hardwareProfileNamespace)\"\n\n#\
+      \ The ODH InferenceService webhook rejects a missing HardwareProfile\n# name. If the requested CR is gone\
+      \ (this cluster ships \"gpu\", not\n# \"gpu-profile\"), pick the first profile in HW_NS that requests a GPU.\n\
+      profile_gpu_id() {\n  oc get hardwareprofile \"$1\" -n \"$HW_NS\" -o jsonpath='{.spec.identifiers[?(@.identifier==\"\
+      nvidia.com/gpu\")].identifier}' 2>/dev/null || true\n}\nRESOLVED=\"\"\nif [ -n \"$HW_NAME\" ] && [ -n \"$(profile_gpu_id\
+      \ \"$HW_NAME\")\" ]; then\n  RESOLVED=\"$HW_NAME\"\nelse\n  if [ -n \"$HW_NAME\" ]; then\n    echo \"HardwareProfile\
+      \ [$HW_NAME] not found (or has no nvidia.com/gpu) in [$HW_NS]; searching for a GPU profile...\"\n  fi\n  for\
+      \ cand in $(oc get hardwareprofile -n \"$HW_NS\" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do\n\
+      \    if [ -n \"$(profile_gpu_id \"$cand\")\" ]; then\n      RESOLVED=\"$cand\"\n      break\n    fi\n  done\n\
+      fi\nif [ -z \"$RESOLVED\" ]; then\n  echo \"ERROR: no HardwareProfile with identifier nvidia.com/gpu in namespace\
+      \ [$HW_NS].\"\n  echo \"Create one (OpenShift AI Dashboard -> Settings -> Hardware profiles) or pass hardware-profile-name.\"\
+      \n  exit 1\nfi\nif [ \"$RESOLVED\" != \"$HW_NAME\" ]; then\n  echo \"Using HardwareProfile [$RESOLVED] in\
+      \ [$HW_NS] instead of [$HW_NAME].\"\n  awk -v new=\"$RESOLVED\" '\n    BEGIN { hp=0 }\n    $1==\"hardwareProfile:\"\
+      \ { hp=1 }\n    hp && $1==\"name:\" { sub(/name:[[:space:]].*/, \"name: \" new); hp=0 }\n    { print }\n \
+      \ ' deploy-values.yaml > deploy-values.yaml.resolved\n  mv deploy-values.yaml.resolved deploy-values.yaml\n\
+      \  echo \"--- Helm values after HardwareProfile resolve ---\"\n  cat deploy-values.yaml\nfi\n\nPROFILE_DEFAULT_GPU=\"\
+      $(oc get hardwareprofile \"$RESOLVED\" -n \"$HW_NS\" -o jsonpath='{.spec.identifiers[?(@.identifier==\"nvidia.com/gpu\"\
+      )].defaultCount}' 2>/dev/null || true)\"\nif [ -z \"$PROFILE_DEFAULT_GPU\" ]; then\n  echo \"WARNING: could\
+      \ not read GPU defaultCount from HardwareProfile [$RESOLVED] in [$HW_NS]. Skipping GPU-count cross-check.\"\
+      \nelse\n  echo \"HardwareProfile [$RESOLVED] default GPU count: $PROFILE_DEFAULT_GPU (plan requires: $REQUIRED_GPUS)\"\
+      \n  if [ \"$PROFILE_DEFAULT_GPU\" != \"$REQUIRED_GPUS\" ]; then\n    echo \"WARNING: HardwareProfile [$RESOLVED]'s\
+      \ default GPU count ($PROFILE_DEFAULT_GPU) does not match the gpu-advisor plan's requirement ($REQUIRED_GPUS).\
+      \ The deployed pod will get whatever the HardwareProfile provides, NOT necessarily what the plan recommended.\
+      \ Register/select a HardwareProfile matching the plan's GPU count, or override via 'valuesContent'.\"\n  fi\n\
+      fi\n\necho \"Deploying release [$(params.releaseName)] to namespace [$(params.namespace)]\"\nhelm upgrade\
+      \ --install \\\n  \"$(params.releaseName)\" \\\n  redhat-ai-services/vllm-kserve \\\n  --version \"$(params.chartVersion)\"\
+      \ \\\n  --namespace \"$(params.namespace)\" \\\n  -f deploy-values.yaml\n\nif [[ \"${MODELCAR_IMAGE#oci://}\" == quay.io/* ]]; then\n  echo \"Pointing InferenceService [$(params.releaseName)] at Quay puller service account [$PULLER_SERVICE_ACCOUNT]...\"\n  oc patch inferenceservice \"$(params.releaseName)\" --namespace \"$(params.namespace)\" \\\n    --type=merge -p \"{\\\"spec\\\":{\\\"predictor\\\":{\\\"serviceAccountName\\\":\\\"$PULLER_SERVICE_ACCOUNT\\\"}}}\"\nfi\n\n# Chart guard bug: even with servingRuntime.useExisting\
+      \ set, the\n# chart still renders its own bespoke \"<release>-vllm-kserve\"\n# ServingRuntime (\"vLLM ServingRuntime\
+      \ for KServe via Helm\"). The\n# InferenceService correctly references useExisting instead, so\n# this chart-created\
+      \ runtime is an unused orphan that just clutters\n# the RHOAI dashboard - delete it so only the intended runtime\n\
+      # (e.g. \"vLLM NVIDIA GPU ServingRuntime for KServe\") remains.\nif [ -n \"$SR_NAME\" ]; then\n  ORPHAN_SR=\"\
+      $(params.releaseName)-vllm-kserve\"\n  if [ \"$ORPHAN_SR\" != \"$SR_NAME\" ] && oc get servingruntime \"$ORPHAN_SR\"\
+      \ -n \"$(params.namespace)\" >/dev/null 2>&1; then\n    echo \"Deleting chart-created orphan ServingRuntime\
+      \ [$ORPHAN_SR] (InferenceService uses [$SR_NAME] instead)...\"\n    oc delete servingruntime \"$ORPHAN_SR\"\
+      \ -n \"$(params.namespace)\" --ignore-not-found || true\n  fi\nfi\n\n# Chart bug: templates/inferenceservice.yaml\
+      \ unconditionally sets\n# security.opendatahub.io/enable-auth: \"true\" regardless of the\n# endpoint.auth.enabled\
+      \ value. On this deployment mode (KServe\n# RawDeployment) that annotation controls whether a\n# kube-rbac-proxy\
+      \ sidecar is injected in front of the predictor,\n# requiring a valid Kubernetes bearer token for every request.\n\
+      # This model doesn't require that, and downstream security-scan/\n# benchmark tasks don't supply one - so\
+      \ disable it immediately,\n# racing the KServe controller's first reconcile (best-effort).\necho \"Disabling\
+      \ enforced predictor auth (chart always enables it)...\"\noc annotate inferenceservice \"$(params.releaseName)\"\
+      \ \\\n  --namespace \"$(params.namespace)\" \\\n  security.opendatahub.io/enable-auth=false --overwrite ||\
+      \ true\n\n# Actively drive the deployment to a Ready state. We can't just\n# `oc wait` first and recover afterwards,\
+      \ because the failure\n# mode we need to handle (an auth-sidecar pod holding the only GPU\n# while its replacement\
+      \ can't schedule) happens DURING the initial\n# rollout - so `oc wait` would block on the very deadlock we\
+      \ need\n# to break. Instead, loop: (re)assert auth=false, break any\n# single-GPU rollout deadlock by scaling\
+      \ superseded ReplicaSets to\n# zero, and poll until the InferenceService is Ready.\n#\n# Do NOT gate on kube-rbac-proxy\
+      \ disappearing. ODH injects that\n# sidecar on 8443; the predictor Service still targets vLLM on\n# 8080,\
+      \ so in-cluster scans/benchmarks succeed without a token\n# even if the controller never strips the sidecar.\n\
+      PREDICTOR_DEPLOY=\"$(params.releaseName)-predictor\"\nNS=\"$(params.namespace)\"\n\nhas_auth_sidecar() {\n\
+      \  local containers\n  containers=\"$(oc get deployment \"$PREDICTOR_DEPLOY\" -n \"$NS\" \\\n    -o jsonpath='{.spec.template.spec.containers[*].name}'\
+      \ 2>/dev/null || true)\"\n  [[ \"$containers\" == *kube-rbac-proxy* ]]\n}\n\nis_ready() {\n  [ \"$(oc get\
+      \ inferenceservice \"$(params.releaseName)\" -n \"$NS\" \\\n    -o jsonpath='{.status.conditions[?(@.type==\"\
+      Ready\")].status}' 2>/dev/null)\" == \"True\" ]\n}\n\necho \"Waiting for InferenceService [$(params.releaseName)]\
+      \ to be Ready...\"\n# Model downloads (OCI modelcar pull) can take several minutes, and\n# with Recreate a\
+      \ spec change means a second pull, so allow ample time.\nDEADLINE=$(( $(date +%s) + 1500 ))\nLAST_ANNOTATE=0\n\
+      while [ \"$(date +%s)\" -lt \"$DEADLINE\" ]; do\n  if is_ready; then\n    echo \"InferenceService [$(params.releaseName)]\
+      \ is Ready.\"\n    break\n  fi\n\n  # Re-assert the annotation if the sidecar is (still) present. The\n  #\
+      \ KServe controller may have re-added it on its first reconcile\n  # after helm install (race), or reverted\
+      \ our earlier annotate.\n  if has_auth_sidecar && [ \"$(( $(date +%s) - LAST_ANNOTATE ))\" -ge 20 ]; then\n\
+      \    echo \"  Auth sidecar present - (re)asserting enable-auth=false...\"\n    oc annotate inferenceservice\
+      \ \"$(params.releaseName)\" \\\n      --namespace \"$NS\" \\\n      security.opendatahub.io/enable-auth=false\
+      \ --overwrite || true\n    LAST_ANNOTATE=$(date +%s)\n  fi\n\n  # Break a single-GPU rollout deadlock: scale\
+      \ every superseded\n  # (non-newest) predictor ReplicaSet that still wants pods down to\n  # 0, freeing the\
+      \ GPU for the newest ReplicaSet's pod.\n  NEWEST_RS=\"$(oc get replicaset -n \"$NS\" \\\n    -l \"serving.kserve.io/inferenceservice=$(params.releaseName),component=predictor\"\
+      \ \\\n    --sort-by=.metadata.creationTimestamp \\\n    -o jsonpath='{.items[-1:].metadata.name}' 2>/dev/null\
+      \ || true)\"\n  for RS in $(oc get replicaset -n \"$NS\" \\\n    -l \"serving.kserve.io/inferenceservice=$(params.releaseName),component=predictor\"\
+      \ \\\n    -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true); do\n    if [ -n \"$NEWEST_RS\" ] &&\
+      \ [ \"$RS\" != \"$NEWEST_RS\" ]; then\n      DESIRED=\"$(oc get replicaset \"$RS\" -n \"$NS\" -o jsonpath='{.spec.replicas}'\
+      \ 2>/dev/null || echo 0)\"\n      if [ \"$DESIRED\" != \"0\" ]; then\n        echo \"  Scaling down superseded\
+      \ ReplicaSet [$RS] to unblock single-GPU rollout...\"\n        oc scale replicaset \"$RS\" -n \"$NS\" --replicas=0\
+      \ || true\n      fi\n    fi\n  done\n\n  sleep 10\ndone\n\nif ! is_ready; then\n  echo \"ERROR: InferenceService\
+      \ [$(params.releaseName)] did not become Ready within the timeout.\" >&2\n  oc get inferenceservice \"$(params.releaseName)\"\
+      \ -n \"$NS\" -o yaml >&2 || true\n  oc get pods -n \"$NS\" -l \"serving.kserve.io/inferenceservice=$(params.releaseName)\"\
+      \ >&2 || true\n  exit 1\nfi\n\nif has_auth_sidecar; then\n  echo \"WARNING: leftover kube-rbac-proxy sidecar\
+      \ is still on the predictor Deployment.\"\n  echo \"The predictor Service targets port 8080 (vLLM), so in-cluster\
+      \ scans/benchmarks do not need a token.\"\nelse\n  echo \"Predictor is Ready and serving without an auth sidecar\
+      \ - no bearer token required.\"\nfi\nif [[ -n \"$SANDBOX_INTAKE_UID\" ]]; then\n  oc -n \"$NS\" annotate inferenceservice\
+      \ \"$(params.releaseName)\" \\\n    \"modelops.io/sandbox-intake-uid=$SANDBOX_INTAKE_UID\" --overwrite\nfi\n"
+  volumes:
+  - name: model-values
+    secret:
+      secretName: $(params.valuesContentSecretName)
+      optional: true

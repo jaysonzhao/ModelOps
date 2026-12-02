@@ -1,4 +1,6 @@
 import logging
+import re
+from urllib.parse import urlencode, urlsplit
 
 from app.config import PIPELINE_NAMESPACE, MODELREQUEST_GROUP, MODELREQUEST_VERSION, MODELREQUEST_PLURAL
 from app.kubernetes.client import custom_api, core_api
@@ -96,6 +98,8 @@ def list_pipeline_runs(namespace=None, limit=50, label_selector=None):
         limit=limit,
         label_selector=label_selector,
     )
+    items = [x for x in items if (x.get("metadata", {}).get("labels") or {}).get(
+        "modelops.example.io/phase") != "promotion"]
     items.sort(key=lambda x: x.get("metadata", {}).get("creationTimestamp", ""), reverse=True)
     return items
 
@@ -195,13 +199,57 @@ def _pipelinerun_phase(pr):
     return "Pending"
 
 
+def owasp_status(pr):
+    params = _pipelinerun_params(pr)
+    if params.get("run-garak-owasp") != "true":
+        return {"label": "Off"}
+    meta = pr["metadata"]
+    ns, uid = meta["namespace"], meta["uid"]
+    selector = "tekton.dev/pipelineRun={},tekton.dev/pipelineTask=garak-owasp-scan".format(meta["name"])
+    try:
+        found = custom_api().list_namespaced_custom_object("tekton.dev", "v1", ns, "taskruns",
+                                                          label_selector=selector)
+    except Exception as exc:
+        logger.warning("could not read OWASP task status: %s", exc)
+        return {"label": "Status unavailable"}
+    owned = [r for r in found.get("items", []) if any(ref.get("uid") == uid
+             for ref in r.get("metadata", {}).get("ownerReferences", []))]
+    if not owned:
+        terminal = any(c.get("type") == "Succeeded" and c.get("status") in ("True", "False")
+                       for c in pr.get("status", {}).get("conditions", []))
+        return {"label": "Did not run" if terminal else "Pending"}
+    task = max(owned, key=lambda r: r["metadata"].get("creationTimestamp", ""))
+    status = task.get("status", {})
+    condition = next((c for c in status.get("conditions", []) if c.get("type") == "Succeeded"), {})
+    labels = {"True": "Completed", "False": "Failed", "Unknown": "Running"}
+    result = {"label": labels.get(condition.get("status"), "Pending")}
+    fields = {r["name"]: r.get("value") for r in status.get("results", []) if "name" in r}
+    uri = fields.get("report-uri")
+    if not isinstance(uri, str):
+        return result
+    target = urlsplit(uri)
+    key = "modelops/{}/garak-owasp/2025/{}/manifest.json".format(uid, task["metadata"]["uid"])
+    if (target.scheme != "s3" or target.path != "/" + key or target.query or target.fragment
+            or not re.fullmatch(r"[a-z0-9][a-z0-9.-]+[a-z0-9]", target.netloc)):
+        return result
+    result["uri"] = uri
+    try:
+        route = custom_api().get_namespaced_custom_object("route.openshift.io", "v1", ns, "routes", "benchmark-viewer")
+        host = route["spec"]["host"]
+        if re.fullmatch(r"[a-zA-Z0-9.-]+", host):
+            result["url"] = "https://" + host + "/?" + urlencode({"file": key, "bucket": target.netloc})
+    except Exception as exc:
+        logger.warning("could not read results viewer Route: %s", exc)
+    return result
+
+
 def pipelinerun_as_request(pr):
     """Present a Tekton PipelineRun as a ModelRequest-shaped dict for the UI."""
     meta = pr.get("metadata", {})
     params = _pipelinerun_params(pr)
     phase = _pipelinerun_phase(pr)
     ready = phase == "Succeeded"
-    model_uri = params.get("model-id") or params.get("model-name") or meta.get("name", "")
+    model_uri = params.get("source-uri") or params.get("model-id") or params.get("model-name") or meta.get("name", "")
     return {
         "metadata": {
             "name": meta.get("name", ""),
@@ -210,7 +258,7 @@ def pipelinerun_as_request(pr):
         },
         "spec": {
             "model": {
-                "sourceType": "huggingface",
+                "sourceType": params.get("model-source", "huggingface"),
                 "uri": model_uri,
                 "name": params.get("model-name") or model_uri,
             },
@@ -232,6 +280,27 @@ def pipelinerun_as_request(pr):
         },
         "kind": "PipelineRun",
     }
+
+
+def promotion_status(pr):
+    """Return the grouped second-stage status recorded on the sandbox PipelineRun."""
+    annotations = (pr.get("metadata", {}).get("annotations") or {})
+    state = annotations.get("modelops.example.io/dispatch-state")
+    child_name = annotations.get("modelops.example.io/promotion-run-name")
+    if state == "error":
+        return {"label": "Dispatch failed", "message": annotations.get(
+            "modelops.example.io/dispatch-error", "Promotion handoff was rejected.")}
+    if not child_name:
+        phase = _pipelinerun_phase(pr)
+        if phase == "Succeeded":
+            return {"label": "Waiting for dispatch"}
+        return {"label": "Not started"}
+    try:
+        child = get_pipeline_run(child_name, namespace=pr.get("metadata", {}).get("namespace"))
+        return {"label": _pipelinerun_phase(child), "name": child_name}
+    except Exception as exc:
+        logger.warning("could not read promotion PipelineRun %s: %s", child_name, exc)
+        return {"label": "Status unavailable", "name": child_name}
 
 
 def get_capacity_plan(name, namespace=None):
@@ -280,17 +349,18 @@ def create_pipeline_run(name, params, namespace=None):
         "metadata": {
             "name": name,
             "namespace": ns,
-            "labels": {"app.kubernetes.io/created-by": "model-intake-ui"},
+            "labels": {"app.kubernetes.io/created-by": "model-intake-ui",
+                       "modelops.example.io/phase": "sandbox"},
         },
         "spec": {
             "pipelineRef": {"name": PIPELINE_NAME},
             "params": [{"name": k, "value": v} for k, v in params.items() if v is not None],
             "taskRunTemplate": {"serviceAccountName": PIPELINE_SERVICE_ACCOUNT},
-            "timeouts": {"pipeline": "6h0m0s"},
+            "timeouts": {"pipeline": "8h0m0s"},
             "workspaces": [
                 {
                     "name": "shared-workspace",
-                    "persistentVolumeClaim": {"claimName": SHARED_WORKSPACE_PVC},
+                    "persistentVolumeClaim": {"claimName": params.get("workspace-claim-name", SHARED_WORKSPACE_PVC)},
                 },
                 {"name": "manifests", "configMap": {"name": MANIFESTS_CONFIGMAP}},
                 {"name": "custom-mmlu", "configMap": {"name": CUSTOM_MMLU_CONFIGMAP}},

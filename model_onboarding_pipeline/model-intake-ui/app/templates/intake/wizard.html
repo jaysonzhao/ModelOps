@@ -2,7 +2,7 @@
 {% block content %}
 <div class="page-header">
     <h1>New Model Request</h1>
-    <p>Submit a new model for onboarding. Complete all four steps to create a ModelRequest.</p>
+    <p>Submit a model source for sandbox checks, publish its ModelCar, and trigger promotion automatically.</p>
 </div>
 
 {% if errors %}
@@ -39,18 +39,34 @@
         <h2 style="margin-bottom:20px">Select the Model</h2>
         <div class="form-group">
             <label>Model Source</label>
-            <select name="model-source">
+            <select name="model-source" id="model-source">
                 <option value="huggingface" {% if defaults['model-source'] == 'huggingface' %}selected{% endif %}>Hugging Face</option>
-                <option value="s3">S3 Object Store</option>
-                <option value="oci">OCI Container Registry</option>
+                <option value="s3" {% if defaults['model-source'] == 's3' %}selected{% endif %}>S3 Object Store</option>
+                <option value="https" {% if defaults['model-source'] == 'https' %}selected{% endif %}>HTTPS file, archive, or manifest</option>
+                <option value="oci" {% if defaults['model-source'] == 'oci' %}selected{% endif %}>OCI Container Registry</option>
             </select>
         </div>
         <div class="form-group">
-            <label>Model URL *</label>
-            <p class="form-hint">Hugging Face model ID, S3 URI, or OCI image reference.</p>
+            <label>Model Source URI *</label>
+            <p class="form-hint">Hugging Face ID/URL, s3:// URI, HTTPS file/archive/manifest, or registry image. For signed HTTPS links, store the URL in a Secret and enter <code>secret://url</code>.</p>
             <input type="text" name="model-id" value="{{ defaults['model-id'] }}" required
-                   placeholder="ibm-granite/granite-3.3-2b-instruct / s3://bucket/path / quay.io/org/model:v1"
+                   placeholder="ibm-granite/granite-3.3-2b-instruct / s3://bucket/path / https://host/model.tar.gz / quay.io/org/model:v1"
                    {% if 'model-id' in error_fields %}style="border-color:var(--color-danger)"{% endif %}>
+        </div>
+        <div class="form-row">
+            <div class="form-group">
+                <label>Source Revision</label>
+                <input type="text" name="source-revision" value="{{ defaults.get('source-revision', '') }}" placeholder="HF commit, branch, or tag">
+            </div>
+            <div class="form-group">
+                <label>Expected SHA-256</label>
+                <input type="text" name="source-sha256" value="{{ defaults.get('source-sha256', '') }}" placeholder="Optional: sha256:...">
+            </div>
+        </div>
+        <div class="form-group">
+            <label>HTTPS Host Allowlist</label>
+            <input type="text" name="source-host-allowlist" value="{{ defaults.get('source-host-allowlist', 'huggingface.co,cdn-lfs.huggingface.co') }}" placeholder="huggingface.co,cdn-lfs.huggingface.co">
+            <p class="form-hint">Comma-separated hosts permitted for HTTPS downloads, including redirects.</p>
         </div>
         <div class="form-group">
             <label>Tokenizer</label>
@@ -162,10 +178,10 @@
                     <span style="color:var(--color-success);font-weight:700">&#10003;</span> License evaluation
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-                    <span style="color:var(--color-success);font-weight:700">&#10003;</span> Garak without guardrail
+                    <span style="color:var(--color-success);font-weight:700">&#10003;</span> NeMo evaluation without guardrails
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-                    <span style="color:var(--color-success);font-weight:700">&#10003;</span> Garak with guardrail
+                    <span style="color:var(--color-success);font-weight:700">&#10003;</span> NeMo evaluation with guardrails
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
                     <span style="color:var(--color-success);font-weight:700">&#10003;</span> Capacity benchmark
@@ -177,6 +193,13 @@
                     <span style="color:var(--color-success);font-weight:700">&#10003;</span> Registry publication
                 </div>
             </div>
+        </div>
+
+        <div class="form-group">
+            <label><input type="checkbox" name="run-garak-owasp" value="true"
+                aria-describedby="owasp-hint" {% if defaults.get('run-garak-owasp') == 'true' %}checked{% endif %}>
+                Run Garak OWASP LLM Top 10 (2025) scan</label>
+            <p id="owasp-hint" class="form-hint">Runs two factual reliability checks and publishes a report showing evidence and gaps across the ten risks.</p>
         </div>
 
         <h3 style="margin-bottom:12px;font-size:15px">Promotion Environments</h3>
@@ -237,6 +260,7 @@
             <div class="card-header">Summary</div>
             <div class="card-body" style="font-size:13px">
                 <table style="margin-bottom:16px">
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0;width:180px">Source Type</td><td id="review-model-source">{{ defaults.get('model-source') or '—' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0;width:180px">Model</td><td id="review-model-id">{{ defaults.get('model-id') or '—' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Version</td><td id="review-version">{{ defaults.get('model-version') or '—' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Requester</td><td id="review-requester">{{ defaults.get('requested-by') or '(not set)' }}</td></tr>
@@ -246,6 +270,7 @@
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Lifecycle Profile</td><td id="review-profile">{{ defaults.get('lifecycle-profile') or '—' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Promotion Path</td><td id="review-promotions">{{ defaults.get('sandbox-namespace', 'vllm') }} → {{ defaults.get('promotion-namespace-0', 'vllm-staging') }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Access</td><td id="review-access">{{ defaults.get('authorized-viewers') or '(not set)' }}</td></tr>
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">OWASP LLM 2025 scan</td><td id="review-owasp">{{ 'Requested' if defaults.get('run-garak-owasp') == 'true' else 'Off' }}</td></tr>
                 </table>
             </div>
         </div>
@@ -290,20 +315,6 @@
                         <option value="low">Low</option>
                     </select>
                 </div>
-                <div class="form-group">
-                    <label>Security Severity Threshold</label>
-                    <select name="severity-threshold">
-                        <option value="">Inherited from profile</option>
-                        <option value="block">Block</option>
-                        <option value="warn">Warn</option>
-                        <option value="off">Off</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>Garak Profiles</label>
-                    <input type="text" name="garak-benchmarks" placeholder="quality,avid_security,cwe">
-                    <small>EvalHub Garak profile IDs. Default: quality, avid_security, cwe. Avoid <code>quick</code> (empty DAN smoke).</small>
-                </div>
             </div>
             <div class="form-row">
                 <div class="form-group">
@@ -318,8 +329,9 @@
                 </div>
             </div>
             <div class="form-group">
-                <label>Helm Values Override (YAML)</label>
-                <textarea name="values-content" rows="4" placeholder="Raw Helm values content..."></textarea>
+                <label>Helm Values Secret Name</label>
+                <input type="text" name="values-content-secret-name" value="{{ defaults.get('values-content-secret-name', 'modelops-no-values') }}" placeholder="Secret containing values.yaml">
+                <p class="form-hint">The referenced Secret must contain a <code>values.yaml</code> key. Raw values never enter the PipelineRun.</p>
             </div>
             <div class="form-row">
                 <div class="form-group">
@@ -327,8 +339,8 @@
                     <input type="text" name="evalhub-secret-name" value="evalhub-credentials">
                 </div>
                 <div class="form-group">
-                    <label>Hugging Face Secret Name</label>
-                    <input type="text" name="huggingface-secret-name" placeholder="hf-secret">
+                    <label>Model Source Secret Name</label>
+                    <input type="text" name="source-secret-name" value="{{ defaults.get('source-secret-name', 'model-source-credentials') }}" placeholder="model-source-credentials">
                 </div>
             </div>
             <div class="form-row">
@@ -383,6 +395,7 @@
 <script>
 (function() {
     const modelIdEl = document.querySelector('[name="model-id"]');
+    const sourceEl = document.querySelector('[name="model-source"]');
     const modelVerEl = document.querySelector('[name="model-version"]');
     const requesterEl = document.querySelector('[name="requested-by"]');
     const contextEl = document.querySelector('[name="context-length"]');
@@ -390,6 +403,7 @@
     const isolationEl = document.querySelector('[name="gpu-isolation-policy"]');
     const profileEl = document.querySelector('[name="lifecycle-profile"]');
     const accessEl = document.querySelector('[name="authorized-viewers"]');
+    const owaspEl = document.querySelector('[name="run-garak-owasp"]');
 
     function setText(id, value) {
         const node = document.getElementById(id);
@@ -398,6 +412,7 @@
 
     function updateReview() {
         setText('review-model-id', modelIdEl && modelIdEl.value);
+        setText('review-model-source', sourceEl && sourceEl.options[sourceEl.selectedIndex].text);
         setText('review-version', modelVerEl && modelVerEl.value);
         setText('review-requester', (requesterEl && requesterEl.value) || '(not set)');
         setText('review-context', contextEl && contextEl.value);
@@ -409,6 +424,7 @@
             setText('review-profile', profileEl.options[profileEl.selectedIndex].text);
         }
         setText('review-access', (accessEl && accessEl.value) || '(not set)');
+        setText('review-owasp', owaspEl.checked ? 'Requested' : 'Off');
 
         const promos = [];
         const sandbox = document.querySelector('[name="sandbox-namespace"]');
@@ -424,6 +440,11 @@
     document.querySelectorAll('.wizard-form input, .wizard-form select, .wizard-form textarea').forEach(function (node) {
         node.addEventListener('input', updateReview);
         node.addEventListener('change', updateReview);
+    });
+    if (sourceEl) sourceEl.addEventListener('change', function () {
+        const tokenizer = document.querySelector('[name="model-tokenizer"]');
+        if (sourceEl.value !== 'huggingface' && tokenizer) tokenizer.value = '';
+        updateReview();
     });
     updateReview();
 })();

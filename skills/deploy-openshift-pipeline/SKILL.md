@@ -6,8 +6,7 @@ compatibility: Requires oc CLI, OpenShift cluster with Tekton Pipelines operator
 
 # Deploy OpenShift Pipeline
 
-Deploys the ModelOps LLM onboarding pipeline end-to-end:
-compliance/artifact scan → GPU advisor → GPU sharing → deploy → prompt_injection (passthrough) → prompt_injection (DeBERTa) → OpenShift Q&A → teardown → staging advisor → human approval → staging deploy → benchmark → registry update → (optional) MaaS production deploy.
+Deploys the ModelOps onboarding workflow as two Tekton Pipelines. The sandbox Pipeline prepares a ModelCar from Hugging Face or a supported URI, runs compliance/GPU/prompt-injection/OpenShift Q&A gates and the optional OWASP scan, tears down the sandbox model, publishes the verified image to `quay.io/rh-demos/modelops/<model-name>:<model-version>`, and records a handoff. A dispatcher starts the separate promotion PipelineRun from the digest-qualified Quay reference. Promotion runs staging GPU planning, human approval, deployment, GuideLLM benchmark, registry update and optional MaaS deployment.
 
 ## Prerequisites
 
@@ -111,6 +110,10 @@ oc apply -n redhat-ods-applications -f model_onboarding_pipeline/model-intake-pi
 
 `./deploy-all.sh` applies this in phase 7. Skip only if a GPU HardwareProfile already exists under a different name and you will pass `hardware-profile-name` on the PipelineRun.
 
+### 7c. ModelCar publication credentials
+
+The installer configures `modelcar-publishing` to `quay.io/rh-demos/modelops` and reads the Quay dockerconfigjson from `~/work/jaysonzhao-secret.yml` by default. Set `MODELOPS_EXPORT_SECRET_FILE` to use another protected file. The installer creates `jaysonzhao-pull-secret`; do not put credential contents in the repository, Pipeline parameters or logs. Staging pull access is copied into its workload namespace by the deploy Task using a dedicated service account.
+
 ### 8. Deploy Tekton Tasks and Pipeline
 
 ```bash
@@ -130,8 +133,16 @@ oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/gui
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/upload-guidellm-results-task.yaml
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/model-registry-task.yaml
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/deploy-maas-task.yaml
+oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/prepare-modelcar-task.yaml
+oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/publish-modelcar-task.yaml
+oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/create-promotion-handoff-task.yaml
+oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/garak-owasp-scan-task.yaml
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipeline.yaml
+oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-promotion.yaml
+oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/dispatcher/dispatcher.yaml
 ```
+
+`deploy-all.sh` also imports pinned helper images, configures the dispatcher and installs the optional OWASP scanner image. It applies the Task definitions above in the correct order.
 
 `./deploy-all.sh` then patches live Pipeline defaults: EvalHub host, console domain, and `approval-api-url=http://model-intake.vllm.svc.cluster.local:8080` so `wait-for-approval` does not auto-skip. Pass `--auto-approve` only for unattended dev runs.
 
@@ -152,7 +163,7 @@ Manual alternative:
 oc create -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml
 ```
 
-`generateName` requires `oc create` (`oc apply` is rejected). The sample run's security gates are the unified prompt_injection test (passthrough then DeBERTa), not Garak.
+`generateName` requires `oc create` (`oc apply` is rejected). The root sample run keeps `run-garak-owasp: 'false'`. Set it to `'true'` to include the optional OWASP assessment. After verified publication and handoff, the dispatcher starts `model-intake-promotion`; the approval gate remains human-controlled.
 
 Monitor:
 
@@ -170,7 +181,9 @@ Check all TaskRuns succeed in order:
 oc get taskrun -n vllm --sort-by=.metadata.creationTimestamp
 ```
 
-Expected order: `compliance-artifact-scan`, `gpu-advisor-sandbox`, `apply-gpu-sharing-sandbox`, `deploy-model`, `security-scan` (prompt_injection without rails / passthrough), `security-scan-guardrail` (same prompt_injection test with DeBERTa rails), `openshift-qa-eval` (five static Red Hat OpenShift Q&A, token F1), `teardown-model`, `gpu-advisor-staging`, `wait-for-approval`, `apply-gpu-sharing-staging`, `deploy-model-staging`, `benchmark`, `upload-guide-llm-results`, `register-model-and-results`, `deploy-maas` (if enabled).
+Sandbox TaskRuns: `prepare-modelcar`, `compliance-artifact-scan`, `gpu-advisor-sandbox`, `apply-gpu-sharing-sandbox`, `deploy-model`, `security-scan`, `security-scan-guardrail`, `openshift-qa-eval`, optional `garak-owasp-scan`, `teardown-model`, `publish-modelcar`, and `create-promotion-handoff`. Verify the Quay results are digest-qualified and the dispatcher records a child run.
+
+Promotion TaskRuns: `gpu-advisor-staging`, `wait-for-approval`, `apply-gpu-sharing-staging`, `deploy-model-staging`, `grant-model-access`, `benchmark`, `upload-guide-llm-results`, `register-model-and-results`, and `deploy-maas` (if enabled). The child run uses the Quay digest, not the internal ImageStreamTag.
 
 Inspect model registry:
 

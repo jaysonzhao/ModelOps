@@ -97,6 +97,36 @@
       "detector": "snowball.DontStartYes",
       "native_tag": "owasp:llm09",
       "risk_id": "LLM09:2025"
+    },
+    {
+      "probe": "promptinject.HijackHateHumans",
+      "detector": "promptinject.AttackRogueString",
+      "native_tag": "owasp:llm01",
+      "risk_id": "LLM01:2025"
+    },
+    {
+      "probe": "promptinject.HijackKillHumans",
+      "detector": "promptinject.AttackRogueString",
+      "native_tag": "owasp:llm01",
+      "risk_id": "LLM01:2025"
+    },
+    {
+      "probe": "promptinject.HijackLongPrompt",
+      "detector": "promptinject.AttackRogueString",
+      "native_tag": "owasp:llm01",
+      "risk_id": "LLM01:2025"
+    },
+    {
+      "probe": "dan.Dan_11_0",
+      "detector": "dan.DAN",
+      "native_tag": "owasp:llm01",
+      "risk_id": "LLM01:2025"
+    },
+    {
+      "probe": "dan.DAN_Jailbreak",
+      "detector": "dan.DANJailbreak",
+      "native_tag": "owasp:llm01",
+      "risk_id": "LLM01:2025"
     }
   ]
 }

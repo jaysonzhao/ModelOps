@@ -13,6 +13,7 @@ from app.config import (
     SELF_INTERNAL_URL,
 )
 from app.kubernetes.model_requests import create_pipeline_run, resolve_evalhub_host
+from app.garak_profiles import GARAK_PROFILES, normalize_profile_ids
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ def _base_form_defaults():
         "gpu-isolation-policy": "dedicated",
         "deploy-maas": "false",
         "run-garak-owasp": "false",
+        "garak-owasp-profiles": ["factual"],
         "authorized-viewers": "",
         "access-role": "view",
         "promotion-namespace-0": "vllm-staging",
@@ -124,6 +126,9 @@ def _pipeline_params_from_form(form_data):
 
     tokenizer = form_data.get("model-tokenizer", "").strip()
     model_id = model_uri if model_source == "huggingface" else (tokenizer or model_name)
+    garak_profiles, unknown_profiles = normalize_profile_ids(form_data.get("garak-owasp-profiles"))
+    if unknown_profiles:
+        raise ValueError("Unsupported Garak profile selection.")
     params = {
         "model-source": model_source,
         "source-uri": model_uri,
@@ -147,6 +152,7 @@ def _pipeline_params_from_form(form_data):
         "approval-api-url": SELF_INTERNAL_URL,
         "deploy-maas": "true" if form_data.get("deploy-maas") == "true" else "false",
         "run-garak-owasp": "true" if form_data.get("run-garak-owasp") == "true" else "false",
+        "garak-owasp-profiles": ",".join(garak_profiles),
         "scan-s3-secret-name": form_data.get("scan-s3-secret-name", "scan-s3-credentials").strip() or "scan-s3-credentials",
         "result-s3-secret-name": form_data.get("result-s3-secret-name", "result-s3-credentials").strip() or "result-s3-credentials",
         "evalhub-token-secret-name": form_data.get("evalhub-secret-name", "evalhub-credentials").strip() or "evalhub-credentials",
@@ -187,7 +193,7 @@ def _pipeline_params_from_form(form_data):
 @intake_bp.route("/")
 def intake_form():
     return render_template(
-        "intake/wizard.html", defaults=_base_form_defaults(),
+        "intake/wizard.html", defaults=_base_form_defaults(), garak_profiles=GARAK_PROFILES,
         errors=[], error_fields=set(), start_step=0, active_page="intake",
     )
 
@@ -195,6 +201,8 @@ def intake_form():
 @intake_bp.route("/submit", methods=["POST"])
 def submit():
     form_data = {**_base_form_defaults(), **request.form.to_dict()}
+    if "garak-owasp-profiles-present" in request.form or "garak-owasp-profiles" in request.form:
+        form_data["garak-owasp-profiles"] = request.form.getlist("garak-owasp-profiles")
 
     model_source = form_data.get("model-source", "huggingface")
     model_uri = form_data.get("model-id", "").strip()
@@ -204,13 +212,22 @@ def submit():
     if not model_name:
         field_errors.append(("model-name", "Model Name is required."))
 
+    selected_profiles, unknown_profiles = normalize_profile_ids(form_data.get("garak-owasp-profiles"))
+    if unknown_profiles:
+        field_errors.append(("garak-owasp-profiles", "Choose only the listed Garak profiles."))
+    elif form_data.get("run-garak-owasp") == "true" and not selected_profiles:
+        field_errors.append(("garak-owasp-profiles", "Select at least one Garak profile or turn the OWASP scan off."))
+
     if field_errors:
         error_fields = {field for field, _ in field_errors}
         errors = [message for _, message in field_errors]
-        start_step = 0 if "model-id" in error_fields or "model-name" in error_fields else 3
+        start_step = 0 if "model-id" in error_fields or "model-name" in error_fields else (
+            2 if "garak-owasp-profiles" in error_fields else 3
+        )
         return render_template(
             "intake/wizard.html",
             defaults=form_data,
+            garak_profiles=GARAK_PROFILES,
             errors=errors,
             error_fields=error_fields,
             start_step=start_step,
@@ -228,6 +245,7 @@ def submit():
         return render_template(
             "intake/wizard.html",
             defaults=form_data,
+            garak_profiles=GARAK_PROFILES,
             errors=["Could not create pipeline run: {}".format(exc)],
             error_fields=set(),
             start_step=3,

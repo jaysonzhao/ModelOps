@@ -199,7 +199,20 @@
             <label><input type="checkbox" name="run-garak-owasp" value="true"
                 aria-describedby="owasp-hint" {% if defaults.get('run-garak-owasp') == 'true' %}checked{% endif %}>
                 Run Garak OWASP LLM Top 10 (2025) scan</label>
-            <p id="owasp-hint" class="form-hint">Runs two factual reliability checks and publishes a report showing evidence and gaps across the ten risks.</p>
+            <p id="owasp-hint" class="form-hint">Choose one or more bounded Garak profiles. The report marks only risks supported by selected probe evidence; other risks remain not assessed.</p>
+            <input type="hidden" name="garak-owasp-profiles-present" value="true">
+            <fieldset style="margin:10px 0 0 24px;padding:0;border:0">
+                <legend style="font-size:13px;font-weight:600;margin-bottom:6px">Profiles to run</legend>
+                {% set selected_garak_profiles = defaults.get('garak-owasp-profiles', ['factual']) %}
+                {% for profile in garak_profiles %}
+                <label style="display:block;margin:7px 0;font-weight:500">
+                    <input type="checkbox" name="garak-owasp-profiles" value="{{ profile.id }}" data-label="{{ profile.label }}"
+                        {% if profile.id in selected_garak_profiles %}checked{% endif %}>
+                    {{ profile.label }}
+                    <span class="form-hint" style="display:block;margin-left:24px">{{ profile.description }}</span>
+                </label>
+                {% endfor %}
+            </fieldset>
         </div>
 
         <h3 style="margin-bottom:12px;font-size:15px">Promotion Environments</h3>
@@ -271,6 +284,7 @@
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Promotion Path</td><td id="review-promotions">{{ defaults.get('sandbox-namespace', 'vllm') }} → {{ defaults.get('promotion-namespace-0', 'vllm-staging') }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Access</td><td id="review-access">{{ defaults.get('authorized-viewers') or '(not set)' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">OWASP LLM 2025 scan</td><td id="review-owasp">{{ 'Requested' if defaults.get('run-garak-owasp') == 'true' else 'Off' }}</td></tr>
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Garak profiles</td><td id="review-owasp-profiles">Factual reliability (OWASP LLM09)</td></tr>
                 </table>
             </div>
         </div>
@@ -404,6 +418,7 @@
     const profileEl = document.querySelector('[name="lifecycle-profile"]');
     const accessEl = document.querySelector('[name="authorized-viewers"]');
     const owaspEl = document.querySelector('[name="run-garak-owasp"]');
+    const owaspProfileEls = Array.from(document.querySelectorAll('[name="garak-owasp-profiles"]'));
 
     function setText(id, value) {
         const node = document.getElementById(id);
@@ -424,7 +439,12 @@
             setText('review-profile', profileEl.options[profileEl.selectedIndex].text);
         }
         setText('review-access', (accessEl && accessEl.value) || '(not set)');
+        const selectedGarakProfiles = owaspProfileEls.filter(function (node) { return node.checked; })
+            .map(function (node) { return node.dataset.label; });
         setText('review-owasp', owaspEl.checked ? 'Requested' : 'Off');
+        setText('review-owasp-profiles', owaspEl.checked
+            ? (selectedGarakProfiles.length ? selectedGarakProfiles.join(', ') : 'Select at least one profile')
+            : (selectedGarakProfiles.length ? selectedGarakProfiles.join(', ') + ' (not run)' : 'None selected'));
 
         const promos = [];
         const sandbox = document.querySelector('[name="sandbox-namespace"]');

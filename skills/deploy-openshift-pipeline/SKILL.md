@@ -163,7 +163,7 @@ Manual alternative:
 oc create -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml
 ```
 
-`generateName` requires `oc create` (`oc apply` is rejected). The root sample run keeps `run-garak-owasp: 'false'`. Set it to `'true'` to include the optional OWASP assessment. After verified publication and handoff, the dispatcher starts `model-intake-promotion`; the approval gate remains human-controlled.
+`generateName` requires `oc create` (`oc apply` is rejected). The root sample run keeps `run-garak-owasp: 'false'` and `garak-owasp-profiles: factual`. Set `run-garak-owasp` to `'true'` and select one or more comma-separated `garak-owasp-profiles` (`factual`, `promptinject`, `dan`, `profanity`) to run the optional scan. `profanity` is supplemental and does not count toward OWASP coverage. After verified publication and handoff, the dispatcher starts `model-intake-promotion`; the approval gate remains human-controlled.
 
 Monitor:
 

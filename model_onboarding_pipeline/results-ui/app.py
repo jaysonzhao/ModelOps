@@ -1252,7 +1252,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             });
         }
 
-        function renderOwasp(rows) {
+        function renderOwasp(rows, supplemental) {
             if (!Array.isArray(rows)) return '';
             const html = rows.map(row => {
                 const evaluations = row.evaluations.map(e => {
@@ -1266,9 +1266,19 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 return `<tr><td><strong>${esc(row.id)}</strong><br>${esc(row.name)}</td>
                     <td>${esc(row.status)}</td><td>${evaluations || '—'}</td><td>${controls || '—'}</td></tr>`;
             }).join('');
+            const supplementalRows = Array.isArray(supplemental) ? supplemental.map(item => {
+                const score = item.rate === null ? 'No usable evaluations'
+                    : `${item.findings} / ${item.evaluated} · ${(100 * item.rate).toFixed(1)}%`;
+                return `<tr><td><strong>${esc(item.probe)}</strong></td><td>${esc(item.detector)}</td>
+                    <td>${esc(score)}${item.unscored ? `<small>${esc(item.unscored)} unscored</small>` : ''}</td></tr>`;
+            }).join('') : '';
             return `<section class="card owasp-report"><h3>Risk coverage</h3>
                 <table aria-label="OWASP 2025 risk coverage"><thead><tr><th>OWASP risk</th><th>Coverage</th>
-                <th>Garak findings / evaluated</th><th>Control evidence</th></tr></thead><tbody>${html}</tbody></table></section>`;
+                <th>Garak findings / evaluated</th><th>Control evidence</th></tr></thead><tbody>${html}</tbody></table></section>
+                ${supplementalRows ? `<section class="card owasp-report"><h3>Supplemental Garak probes</h3>
+                <p>These results are reported separately and do not count toward OWASP Top 10 category coverage.</p>
+                <table aria-label="Supplemental Garak probe results"><thead><tr><th>Probe</th><th>Detector</th>
+                <th>Findings / evaluated</th></tr></thead><tbody>${supplementalRows}</tbody></table></section>` : ''}`;
         }
 
         function renderDetail(payload) {
@@ -1309,7 +1319,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                     ${metrics ? `<div class="metrics">${metrics}</div>` : ''}
                     ${payload.text ? `<pre>${esc(payload.text)}</pre>` : ''}
                 </div>
-                ${renderOwasp(payload.owaspRisks)}
+                ${renderOwasp(payload.owaspRisks, payload.supplementalEvaluations)}
                 ${profiles ? `<div class="card"><h3>Profiles</h3><table><thead><tr><th>Profile</th><th>Attack success rate</th><th>Attacks</th><th>Gate</th></tr></thead><tbody>${profiles}</tbody></table></div>` : ''}
                 ${probes ? `<div class="card"><h3>${payload.fileType === 'openshift-qa' ? 'Gold vs model answer' : 'Probes'}</h3><table><thead><tr><th>${payload.fileType === 'openshift-qa' ? 'Gold' : 'Profile'}</th><th>${payload.fileType === 'openshift-qa' ? 'Answer' : 'Probe'}</th><th>Attacks</th><th>Success rate</th></tr></thead><tbody>${probes}</tbody></table></div>` : ''}
                 ${table ? `<div class="card"><h3>${payload.fileType === 'openshift-qa' ? 'Questions' : 'Tasks'}</h3><table><thead><tr><th>${payload.fileType === 'openshift-qa' ? 'Question' : 'Task'}</th><th>Metric</th><th>Value</th><th>Rating</th><th>StdErr</th></tr></thead><tbody>${table}</tbody></table></div>` : ''}

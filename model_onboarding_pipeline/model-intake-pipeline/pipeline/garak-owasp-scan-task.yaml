@@ -3,7 +3,7 @@ kind: Task
 metadata:
   name: garak-owasp-scan
 spec:
-  description: Collect two factual Garak evaluations and publish an OWASP 2025 coverage report.
+  description: Run the selected bounded Garak profiles and publish an OWASP 2025 coverage report.
   params:
   - name: model-name
     type: string
@@ -23,6 +23,10 @@ spec:
   - name: run-enabled
     type: string
     default: 'false'
+  - name: profiles
+    type: string
+    default: factual
+    description: Comma-separated allowlisted profile IDs from the intake UI.
   workspaces:
   - name: shared-workspace
   volumes:
@@ -73,6 +77,8 @@ spec:
       value: /tmp/.config
     - name: RUN_ENABLED
       value: $(params.run-enabled)
+    - name: GARAK_PROFILES
+      value: $(params.profiles)
     script: "#!/bin/sh\nset -eu\nif [ \"$RUN_ENABLED\" != \"true\" ]; then\n  echo \"OWASP Garak assessment disabled\
       \ by request; no scan was run.\"\n  exit 0\nfi\nexec python3 /opt/modelops/runner.py scan\n"
   - name: publish

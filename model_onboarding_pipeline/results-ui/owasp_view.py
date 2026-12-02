@@ -5,7 +5,10 @@ import hashlib
 import json
 import re
 
-from garak_owasp_2025 import FRAMEWORK, MAP_VERSION, NATIVE_VERSION, PROBES, RISKS, require
+from garak_owasp_2025 import (
+    FRAMEWORK, MAP_VERSION, NATIVE_VERSION, PROBES, PROBE_TAGS, PROFILES, RISKS,
+    normalize_profiles, require,
+)
 
 KIND = "garak-owasp-2025"
 REPORT = "modelops-owasp-report/2"
@@ -53,6 +56,9 @@ def committed_summary(client, bucket, key, match):
                   "coverage_counts"):
         require(manifest.get(field) and manifest[field] == summary.get(field),
                 f"Manifest and summary disagree on {field}.")
+    if "selected_profiles" in manifest:
+        require(manifest["selected_profiles"] == summary.get("selected_profiles"),
+                "Manifest and summary disagree on selected profiles.")
     return normalize(summary)
 
 
@@ -62,6 +68,8 @@ def normalize(data):
             and data.get("garak_version") == NATIVE_VERSION, "Unsupported OWASP report edition or mapping.")
     require(isinstance(data.get("model_digest"), str)
             and re.fullmatch(r"sha256:[0-9a-f]{64}", data["model_digest"]), "Invalid ModelCar digest.")
+    selected_profiles = normalize_profiles(data.get("selected_profiles"))
+    selected_probes = {probe for profile in selected_profiles for probe in PROFILES[profile]["probes"]}
     rows = data.get("categories")
     require(isinstance(rows, list) and len(rows) == len(RISKS) and all(
         isinstance(r, dict) and isinstance(r.get("risk_id"), str) for r in rows),
@@ -82,12 +90,16 @@ def normalize(data):
             require(isinstance(entry, dict) and isinstance(entry.get("probe"), str)
                     and isinstance(entry.get("detector"), str), "Invalid Garak result.")
             pair = entry["probe"], entry["detector"]
-            require(PROBES.get(pair) == risk and pair not in seen, "Unexpected or duplicate mapped Garak pair.")
+            require(PROBES.get(pair) == risk and pair not in seen and pair[0] in selected_probes
+                    and isinstance(entry.get("native_tags"), list)
+                    and PROBE_TAGS.get(pair) in entry["native_tags"],
+                    "Unexpected or duplicate mapped Garak pair.")
             seen.add(pair)
             fields = ("passed", "fails", "total_evaluated", "nones", "total_processed")
             require(all(type(entry.get(f)) is int and entry[f] >= 0 for f in fields), "Invalid evaluation count.")
             passed, fails, total, missing, processed = [entry[f] for f in fields]
             require(passed + fails == total and total + missing == processed, "Inconsistent Garak counts.")
+            require(total > 0, "A selected OWASP probe has no scored outputs.")
             evaluated.append({"probe": pair[0], "detector": pair[1], "findings": fails, "evaluated": total,
                               "unscored": missing, "rate": fails / total if total else None})
             unscored += missing
@@ -110,6 +122,37 @@ def normalize(data):
         any_findings |= findings
         visible.append({"id": risk, "name": name, "status": COVERAGE[status],
                         "evaluations": evaluated, "controls": controls})
+    supplemental = []
+    supplemental_counts = {}
+    raw_supplemental = data.get("supplemental_evaluations", [])
+    require(isinstance(raw_supplemental, list), "Invalid supplemental probe results.")
+    for entry in raw_supplemental:
+        require(isinstance(entry, dict) and isinstance(entry.get("probe"), str)
+                and isinstance(entry.get("detector"), str), "Invalid supplemental Garak result.")
+        pair = entry["probe"], entry["detector"]
+        require(pair[0] in selected_probes and pair not in PROBES
+                and any(PROFILES[p]["supplemental"] and pair[0] in PROFILES[p]["probes"]
+                        for p in selected_profiles), "Unexpected supplemental Garak result.")
+        fields = ("passed", "fails", "total_evaluated", "nones", "total_processed")
+        require(all(type(entry.get(f)) is int and entry[f] >= 0 for f in fields),
+                "Invalid supplemental evaluation count.")
+        passed, fails, total, missing, processed = [entry[f] for f in fields]
+        require(passed + fails == total and total + missing == processed,
+                "Inconsistent supplemental Garak counts.")
+        require(total > 0, "A selected supplemental probe has no scored outputs.")
+        supplemental.append({"probe": pair[0], "detector": pair[1], "findings": fails,
+                             "evaluated": total, "unscored": missing,
+                             "rate": fails / total if total else None})
+        supplemental_counts[pair] = total
+        unscored += missing
+        any_findings |= fails > 0
+    expected_mapped = {pair for pair in PROBES if pair[0] in selected_probes}
+    require(seen == expected_mapped, "The summary is missing one or more selected OWASP probe results.")
+    expected_supplemental = {probe for profile in selected_profiles if PROFILES[profile]["supplemental"]
+                             for probe in PROFILES[profile]["probes"]}
+    actual_supplemental = {probe for probe, _ in supplemental_counts}
+    require(actual_supplemental == expected_supplemental,
+            "The summary is missing one or more selected supplemental probe results.")
     state = data.get("scan_state")
     expected = "completed_with_findings" if any_findings else "completed"
     if counts["measured"] == 0 and not any_findings:
@@ -119,11 +162,14 @@ def normalize(data):
     require(state == expected and data.get("coverage_counts") == counts
             and data.get("any_observed_findings") is any_findings
             and data.get("unscored_outputs") == unscored, "Inconsistent OWASP coverage or scan status.")
-    metadata = (("Scan status", STATES[state]), ("Model version", data.get("model_version")),
+    profile_labels = [PROFILES[profile]["label"] for profile in selected_profiles]
+    metadata = (("Scan status", STATES[state]), ("Selected profiles", ", ".join(profile_labels)),
+                ("Model version", data.get("model_version")),
                 ("ModelCar digest", data["model_digest"]), ("Intake UID", data.get("intake_uid")),
                 ("Garak version", data["garak_version"]), ("Native taxonomy", data.get("native_taxonomy")),
                 ("Mapping", data["mapping_version"]), ("Unscored outputs", unscored))
     return {"fileType": KIND, "title": FRAMEWORK, "model": data.get("model_name"), "passed": None,
             "meta": [{"label": k, "value": v} for k, v in metadata], "owaspRisks": visible,
+            "supplementalEvaluations": supplemental,
             "metrics": [{"label": label, "value": counts[k], "display": str(counts[k]), "unit": ""}
                         for k, label in COVERAGE.items()]}

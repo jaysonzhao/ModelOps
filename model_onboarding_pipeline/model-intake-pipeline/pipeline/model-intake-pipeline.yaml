@@ -210,7 +210,11 @@ spec:
   - name: run-garak-owasp
     type: string
     default: 'false'
-    description: Run the fixed OWASP LLM 2025 assessment in the sandbox when explicitly selected.
+    description: Run the selected allowlisted Garak profiles in the sandbox when explicitly selected.
+  - name: garak-owasp-profiles
+    type: string
+    default: factual
+    description: Comma-separated profile IDs selected in the intake UI (factual,promptinject,dan,profanity).
   - default: prompt_injection
     description: 'Shared NeMo Guardrails benchmark ID for both security-scan
 
@@ -722,6 +726,11 @@ spec:
   - name: garak-owasp-scan
     runAfter:
     - openshift-qa-eval
+    when:
+    - input: $(params.run-garak-owasp)
+      operator: in
+      values:
+      - 'true'
     taskRef:
       name: garak-owasp-scan
     timeout: 30m0s
@@ -740,6 +749,8 @@ spec:
       value: $(params.security-s3-bucket)
     - name: run-enabled
       value: $(params.run-garak-owasp)
+    - name: profiles
+      value: $(params.garak-owasp-profiles)
     - name: s3-secret-name
       value: $(params.scan-s3-secret-name)
     workspaces:

@@ -21,9 +21,10 @@ The pipeline:
 * *Scores prompt injection* with the same labeled allow/block test twice: once
   through passthrough NeMo rails (baseline) and once through DeBERTa input
   rails, via `POST /v1/guardrail/checks` on a live NemoGuardrails Service.
-* *Optionally evaluates* a separate Garak OWASP LLM Top 10 (2025) assessment. The intake
-  checkbox is off by default; selected scans publish verified S3 evidence to the report
-  viewer.
+* *Optionally evaluates* selected Garak profiles. The intake checkbox is off by default;
+  users can select factual reliability, PromptInject, DAN jailbreak, and supplemental
+  profanity probes. Reports record selected profiles, map only reviewed probe evidence to
+  OWASP 2025 risks, and leave untested categories as *Not assessed*.
 * *Advises on GPU placement*, automatically recommending (and applying) NVIDIA GPU
   time-slicing so a new model can safely co-reside on a GPU that is already in use.
 * *Requires human approval* before promoting the model into a "staging" (models-as-a-service)
@@ -377,8 +378,10 @@ oc apply -f results-ui/deployment.yaml
 +
 * **Model section:** Select Hugging Face or a supported URI source, provide the source
   identifier/URI, and confirm the model name and version.
-* **OWASP option:** Select **Run Garak OWASP LLM Top 10 (2025) scan** to enable it for this
-  request. It is off by default; the mandatory prompt-injection checks still run.
+* **Garak option:** Select **Run Garak OWASP LLM Top 10 (2025) scan**, then choose one or
+  more profiles. Factual reliability is preselected; PromptInject and DAN exercise the
+  LLM01 prompt-injection/jailbreak subset. Profanity is supplemental and is not counted as
+  OWASP Top 10 coverage. The mandatory NeMo prompt-injection checks still run separately.
 * **GPU Advisor section:** Adjust `context-length` and `concurrency` to match your
   hardware.
 * Leave other fields at their defaults unless you need to customize.
@@ -396,7 +399,9 @@ Create a PipelineRun YAML (see `model-intake-pipeline/pipeline/model-intake-pipe
 for a template) and apply it:
 
 To exercise the optional OWASP path, set `run-garak-owasp` to `true` in a copy of that
-root PipelineRun. Do not set this flag on the child promotion PipelineRun.
+root PipelineRun and set `garak-owasp-profiles` to a comma-separated selection such as
+`factual,promptinject,dan`. Supported IDs are `factual`, `promptinject`, `dan`, and
+`profanity`. Do not set these sandbox scan parameters on the child promotion PipelineRun.
 
 [source,sh,role=execute]
 ----
@@ -449,7 +454,11 @@ tkn pipelinerun logs <pipelinerun-name> -n vllm -f
 
 | `run-garak-owasp`
 | `false`
-| Set to `true` to run the optional OWASP LLM 2025 assessment
+| Set to `true` to run selected Garak profiles
+
+| `garak-owasp-profiles`
+| `factual`
+| Comma-separated profile IDs: `factual`, `promptinject`, `dan`, `profanity`; profanity is supplemental and not mapped to an OWASP risk
 
 | `source-revision`
 | *(empty)*

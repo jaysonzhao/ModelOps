@@ -7,7 +7,13 @@ description: Add a default-off OWASP LLM 2025 checkbox, dedicated Garak Task, ve
 
 Work in `jaysonzhao/ModelOps`. Implement one checkbox, one dedicated Tekton Task and one durable 2025-edition report per selected intake. Copy the included `scripts/garak_owasp_2025.py` into the scanner image as `/opt/modelops/garak_owasp_2025.py`. This Python 3.9+ utility uses the standard library and reads existing evidence offline. Make the report identify which model behavior was measured, which controls have evidence, and which risks need review. Use the sandbox pipeline if the workflow has been split. On the original checkout use `model-intake-pipeline`. [Inspected ModelOps baseline](https://github.com/jaysonzhao/ModelOps/tree/b829f5b62aac514af3293d9e1af732bf80948b16)
 
-The repository now includes this feature: `run-garak-owasp` defaults to `false`, and the task is part of the sandbox Pipeline. The intake detail and benchmark viewer expose the verified S3 report. The root installer builds and installs the scanner and provisions its upload credentials. The patch below is a historical reference for the stated baseline; review current sources and do not apply it to the evolved `main` tree.
+The repository now includes this feature: `run-garak-owasp` defaults to `false`, with a profile selector for `factual`, `promptinject`, `dan`, and supplemental `profanity` probes. The scanner enforces a small prompt cap and records the selected profiles in the report. Only reviewed probe pairs map to OWASP 2025 risk rows; the report viewer displays supplemental results separately and leaves unsupported categories as not assessed. The intake detail and benchmark viewer expose the verified S3 report. The root installer builds and installs the scanner and provisions its upload credentials. The patch below is a historical reference for the stated baseline; review current sources and do not apply it to the evolved `main` tree.
+
+The factual profile remains the default when the assessment is enabled. `promptinject` and
+`dan` map selected probes to the OWASP LLM01 prompt-injection risk. `profanity` runs the
+Garak LMRC probe as a supplemental check; it does not claim OWASP Top 10 coverage. A
+selected profile set is passed as a comma-separated `garak-owasp-profiles` Pipeline
+parameter and is validated against the allowlist in both the intake UI and scanner.
 
 ## Apply the supplied change
 
@@ -46,7 +52,7 @@ Set `U=model_onboarding_pipeline/model-intake-ui` and `P=model_onboarding_pipeli
 | `$U/app/templates/intake/wizard.html` | In Governance add an initially unchecked, selectable checkbox labeled **Run Garak OWASP LLM Top 10 (2025) check**. Under it, write “Runs two factual reliability checks and collects available evidence for the ten 2025 risks.” Replace the two misleading Garak labels for existing NeMo checks. Display the option in the review step using the checkbox's `.checked` property. Preserve its selection after a validation error. |
 | `$U/app/routes/intake.py` | Add `"run-garak-owasp": "false"` to `_base_form_defaults`. In `_pipeline_params_from_form` emit the exact strings `"true"` or `"false"`. An omitted checkbox is false. Keep the existing free-text `garak-benchmarks` expert setting independent of this fixed check. Never use it to select the dedicated Task's probes. |
 | `$U/app/kubernetes/model_requests.py` and `app/templates/requests/detail.html` | Show the selection and a state of disabled, pending, running, available or error. Link to the report only after publication is verified. Preserve absent-field behavior for older runs. If a child promotion run exists, attach the report to the root request and use the original sandbox tenant. |
-| `$P/model-intake-pipeline.yaml`, run samples, `deploy-all.sh` | Declare a string `run-garak-owasp` with default `"false"`. Use the new `owasp-scan/install-scanner.sh` call in phase 7 to install `garak-owasp-scan-task.yaml`. Keep default examples off. To test the selected path, explicitly set `run-garak-owasp: "true"` in a test PipelineRun. Rebuild/roll out `deployment/model-intake` through the repo's intake UI build path. |
+| `$P/model-intake-pipeline.yaml`, run samples, `deploy-all.sh` | Declare `run-garak-owasp` with default `"false"` and `garak-owasp-profiles` with default `factual`. Pass the profile string to `garak-owasp-scan-task.yaml`, guarded by the opt-in `when`. Keep default examples off. Rebuild/roll out the scanner and `deployment/model-intake` through the repository deployment paths. |
 
 ```html
 <label>
@@ -79,7 +85,7 @@ Order the optional Task after `openshift-qa-eval` so its gate evidence is availa
     - {name: shared-workspace, workspace: shared-workspace}
 ```
 
-## Run the fixed Garak check
+## Run the selected Garak profiles
 
 Use the current run's deployed model. Resolve the expected InferenceService and predictor service in `target-namespace`, check readiness/ownership and match the served model identifier. The repo uses `http://<model-name>-predictor.<target-namespace>.svc.cluster.local:8080/v1`. Derive it from validated names and cluster configuration. Resolve the model artifact digest and deployed runtime identity before scanning. With the ModelCar build change use its internal digest. With an older catalog deployment, correlate the compliance candidate with the running workload and its pulled model image. If the digest cannot be established, record the identity error before attaching any evidence. Keep the new check's egress limited to the sandbox predictor and required report/evidence services.
 
@@ -107,7 +113,7 @@ Use these generator settings in an administrator-owned image. Render `MODEL_ID_F
 }
 ```
 
-Run this exact fixed selection on v0.15.0 inside the Task. `SCAN_DIR` is an absolute per-attempt directory. Set a scanner deadline that leaves an upload window, for example a 20-minute runner limit inside a 30-minute Task with finite S3 retries. Check that both expected probe/detector pairs emitted usable evaluations.
+For the default `factual` profile, run the two factual-reliability probes on Garak v0.15.0. Other profile IDs resolve only to the probe names in the scanner's allowlist. `SCAN_DIR` is an absolute per-attempt directory. Set a scanner deadline that leaves an upload window, for example a 20-minute runner limit inside a 30-minute Task with finite S3 retries. Use `run.soft_probe_prompt_cap` to keep PromptInject bounded, one generation, and serial execution. Preserve selected profile IDs in the native report context and the published manifest.
 
 ```bash
 timeout 20m python3 -m garak \
@@ -234,7 +240,7 @@ python -m unittest discover -s model_onboarding_pipeline/owasp-scan/tests
 | Test | Expected outcome |
 |---|---|
 | Old YAML, unchecked form, checked form and validation-error redisplay | Absent/unchecked yields `"false"` and no scan TaskRun or report. Checked yields `"true"` and one dedicated TaskRun. The checked value persists on redisplay. The NeMo and Q&A tasks run as before. |
-| Local mocked chat endpoint and synthetic ten-row report | Run the two named factual probe classes. Verify both pairs, positive denominators, one row per official 2025 risk, and separate evidence-only/missing states. Test the v1 LLM02 → 2025 LLM05 and v1 LLM06 → 2025 LLM02 crosswalk, and the two 2025 rows without direct predecessors. A malformed report, stale digest, all-null responses or missing completion record cannot pass. |
+| Local mocked chat endpoint and synthetic ten-row report | Verify factual, PromptInject and DAN profile selection, strict rejection of unknown IDs, positive denominators, one row per official 2025 risk, supplemental profanity reporting, and separate evidence-only/missing states. Only selected, reviewed probe pairs can count as OWASP evidence. A malformed report, stale digest, all-null responses or missing completion record cannot pass. |
 | S3 success, forbidden upload and retry | Verify stored bytes and the manifest by GET. An S3 denial produces no published link. A report-only retry reuses saved evidence and produces one canonical link for the selected attempt. |
 | Two intakes for the same model, selected/off | The selected request shows its own report and the other proceeds without one. Test the teardown ordering on the deployed Tekton version. Check the publisher/child receives the link only for the selected run. |
 

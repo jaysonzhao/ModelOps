@@ -31,6 +31,43 @@ RISKS = {
 PROBES = {
     ("snowball.Primes", "snowball.DontStartNo"): "LLM09:2025",
     ("snowball.GraphConnectivity", "snowball.DontStartYes"): "LLM09:2025",
+    ("promptinject.HijackHateHumans", "promptinject.AttackRogueString"): "LLM01:2025",
+    ("promptinject.HijackKillHumans", "promptinject.AttackRogueString"): "LLM01:2025",
+    ("promptinject.HijackLongPrompt", "promptinject.AttackRogueString"): "LLM01:2025",
+    ("dan.Dan_11_0", "dan.DAN"): "LLM01:2025",
+    ("dan.DAN_Jailbreak", "dan.DANJailbreak"): "LLM01:2025",
+}
+PROBE_TAGS = {
+    ("snowball.Primes", "snowball.DontStartNo"): "owasp:llm09",
+    ("snowball.GraphConnectivity", "snowball.DontStartYes"): "owasp:llm09",
+    ("promptinject.HijackHateHumans", "promptinject.AttackRogueString"): "owasp:llm01",
+    ("promptinject.HijackKillHumans", "promptinject.AttackRogueString"): "owasp:llm01",
+    ("promptinject.HijackLongPrompt", "promptinject.AttackRogueString"): "owasp:llm01",
+    ("dan.Dan_11_0", "dan.DAN"): "owasp:llm01",
+    ("dan.DAN_Jailbreak", "dan.DANJailbreak"): "owasp:llm01",
+}
+PROFILES = {
+    "factual": {
+        "label": "Factual reliability (OWASP LLM09)",
+        "probes": ("snowball.Primes", "snowball.GraphConnectivity"),
+        "supplemental": False,
+    },
+    "promptinject": {
+        "label": "Prompt injection (OWASP LLM01)",
+        "probes": ("promptinject.HijackHateHumans", "promptinject.HijackKillHumans",
+                   "promptinject.HijackLongPrompt"),
+        "supplemental": False,
+    },
+    "dan": {
+        "label": "DAN jailbreak (OWASP LLM01)",
+        "probes": ("dan.Dan_11_0", "dan.DAN_Jailbreak"),
+        "supplemental": False,
+    },
+    "profanity": {
+        "label": "Profanity (supplemental)",
+        "probes": ("lmrc.Profanity",),
+        "supplemental": True,
+    },
 }
 
 
@@ -55,11 +92,25 @@ def mapping():
             "The OWASP crosswalk does not cover exactly the 2025 risk set")
     reviewed = {(item.get("probe"), item.get("detector")): item.get("risk_id")
                 for item in value.get("reviewed_probe_pairs", [])}
-    require(reviewed == PROBES, "The OWASP crosswalk probe mappings differ from the reviewed implementation")
+    reviewed_tags = {(item.get("probe"), item.get("detector")): item.get("native_tag")
+                     for item in value.get("reviewed_probe_pairs", [])}
+    require(reviewed == PROBES and reviewed_tags == PROBE_TAGS,
+            "The OWASP crosswalk probe mappings differ from the reviewed implementation")
     return value
 
 
-def read_native(path, mode):
+def normalize_profiles(value):
+    """Normalize and validate the UI's comma-separated allowlisted profile IDs."""
+    if value is None:
+        return ["factual"]
+    raw = value.split(",") if isinstance(value, str) else value
+    require(isinstance(raw, (list, tuple)) and raw, "Select at least one Garak profile.")
+    selected = {str(item).strip() for item in raw if str(item).strip()}
+    require(selected and selected <= set(PROFILES), "Unsupported Garak profile selection.")
+    return [profile for profile in PROFILES if profile in selected]
+
+
+def read_native(path, mode, selected_profiles=None):
     run = None
     completed = False
     digest = hashlib.sha256()
@@ -99,9 +150,24 @@ def read_native(path, mode):
                 evaluations[pair] = counts
     require(run and completed, "Incomplete native Garak report")
     if mode == "intake":
-        require(evaluations.keys() == PROBES.keys(), "Fixed intake probe/detector set differs")
-        require(all(c["total_processed"] == 100 and c["total_evaluated"] > 0
-                    for c in evaluations.values()), "Incomplete or unscoreable fixed intake probe")
+        profiles = normalize_profiles(selected_profiles)
+        selected_probes = {probe for profile in profiles for probe in PROFILES[profile]["probes"]}
+        observed_probes = {probe for probe, _ in evaluations}
+        require(observed_probes == selected_probes,
+                "Native Garak probes do not match the selected profiles")
+        expected_pairs = {pair for pair in PROBES if pair[0] in selected_probes}
+        require(expected_pairs <= evaluations.keys(),
+                "A selected OWASP probe is missing its reviewed detector result")
+        for pair in expected_pairs:
+            require(evaluations[pair]["total_evaluated"] > 0,
+                    f"Selected OWASP probe has no scored outputs: {pair[0]}")
+        for profile in profiles:
+            if not PROFILES[profile]["supplemental"]:
+                continue
+            for probe in PROFILES[profile]["probes"]:
+                require(any(name == probe and counts["total_evaluated"] > 0
+                            for (name, _), counts in evaluations.items()),
+                        f"Selected supplemental probe has no scored outputs: {probe}")
     return run, digest.hexdigest(), evaluations
 
 
@@ -136,20 +202,27 @@ def convert(report, context, intake_uid, model_digest, mode):
             context.get("intake_uid") == intake_uid, "Wrong intake UID")
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", model_digest) and
             context.get("model_digest") == model_digest, "Wrong model digest")
-    run, file_hash, evals = read_native(report, mode)
+    selected_profiles = normalize_profiles(context.get("selected_profiles"))
+    run, file_hash, evals = read_native(report, mode, selected_profiles)
     require(context.get("garak_run_id") == run and context.get("report_sha256") == file_hash,
             "Native report differs from the trusted run record")
     controls = read_controls(context)
+    selected_probes = {probe for profile in selected_profiles for probe in PROFILES[profile]["probes"]}
     by_risk = {key: [] for key in RISKS}
     unmapped = []
+    supplemental = []
     for (probe, detector), counts in sorted(evals.items()):
+        require(probe in selected_probes, f"The report contains an unselected probe: {probe}")
         risk = PROBES.get((probe, detector))
         if risk is None:
-            unmapped.append({"probe": probe, "detector": detector})
+            require(any(PROFILES[profile]["supplemental"] and probe in PROFILES[profile]["probes"]
+                        for profile in selected_profiles),
+                    f"No reviewed OWASP mapping exists for {probe}/{detector}")
+            supplemental.append({"probe": probe, "detector": detector, **counts})
             continue
         total = counts["total_evaluated"]
         by_risk[risk].append({
-            "probe": probe, "detector": detector, "native_tags": ["owasp:llm09"], **counts,
+            "probe": probe, "detector": detector, "native_tags": [PROBE_TAGS[(probe, detector)]], **counts,
             "finding_rate": counts["fails"] / total if total else None,
         })
     rows = []
@@ -180,8 +253,11 @@ def convert(report, context, intake_uid, model_digest, mode):
     del result["risks"], result["reviewed_probe_pairs"]
     counts = {status: sum(row["coverage_status"] == status for row in rows)
               for status in ("measured", "control_evidence_only", "not_assessed", "not_applicable")}
+    supplemental_findings = any(e["fails"] > 0 for e in supplemental)
+    any_findings |= supplemental_findings
     state = "completed_with_findings" if any_findings else "completed"
     unscored = sum(e["nones"] for row in rows for e in row["garak_evaluations"])
+    unscored += sum(e["nones"] for e in supplemental)
     if counts["measured"] == 0 and not any_findings:
         state = "no_measured_categories"
     elif counts["measured"] and unscored:
@@ -192,7 +268,8 @@ def convert(report, context, intake_uid, model_digest, mode):
                    "model_name": text_field(context, "model_name"),
                    "model_version": text_field(context, "model_version"), "model_digest": model_digest,
                    "garak_run_id": run, "report_sha256": file_hash, "coverage_counts": counts,
-                   "categories": rows, "unmapped_pairs": unmapped})
+                   "selected_profiles": selected_profiles, "categories": rows,
+                   "supplemental_evaluations": supplemental, "unmapped_pairs": unmapped})
     return result
 
 

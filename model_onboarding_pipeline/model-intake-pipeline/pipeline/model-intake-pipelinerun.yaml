@@ -48,6 +48,8 @@ spec:
     value: redhat-ods-applications
   - name: run-garak-owasp
     value: 'false'
+  - name: garak-owasp-profiles
+    value: factual
   - name: severity-threshold
     value: block
   - name: garak-benchmarks

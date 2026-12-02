@@ -1,4 +1,4 @@
-"""Run the two fixed factual Garak checks and publish the verified ModelOps report."""
+"""Run allowlisted Garak profiles and publish a verified ModelOps report."""
 
 import hashlib
 import html
@@ -10,7 +10,7 @@ import subprocess
 import sys
 from contextlib import closing
 
-from garak_owasp_2025 import PROBES, convert, read_native, require, write_json
+from garak_owasp_2025 import PROFILES, PROBES, convert, normalize_profiles, read_native, require, write_json
 
 def env(name):
     return os.environ[name]
@@ -80,6 +80,10 @@ def execute(directory):
     from importlib.metadata import version
     import requests
     model, ns = identifier("MODEL_NAME"), identifier("SANDBOX_NS")
+    selected_profiles = normalize_profiles(os.environ.get("GARAK_PROFILES", "factual"))
+    probe_names = list(dict.fromkeys(
+        probe for profile in selected_profiles for probe in PROFILES[profile]["probes"]
+    ))
     before = identity()
     url = f"http://{model}-predictor.{ns}.svc.cluster.local:8080/v1"
     with requests.Session() as session:
@@ -95,17 +99,24 @@ def execute(directory):
                                            "max_tokens": 48, "temperature": 0, "stream": False}}}}
     settings = Path(env("SCANNER_TMP")) / "rest.json"
     write_json(settings, config)
+    run_settings = Path(env("SCANNER_TMP")) / "garak-run.json"
+    write_json(run_settings, {
+        "run": {"generations": 1, "soft_probe_prompt_cap": 8},
+        "system": {"parallel_attempts": 1},
+        "plugins": {"extended_detectors": False},
+    })
     subprocess.run([sys.executable, "-m", "garak", "--target_type", "rest.RestGenerator",
-                    "--generator_option_file", str(settings), "--probes", ",".join(p for p, _ in PROBES),
-                    "--generations", "1", "--parallel_attempts", "1", "--taxonomy", "owasp",
+                    "--generator_option_file", str(settings), "--config", str(run_settings),
+                    "--probes", ",".join(probe_names), "--taxonomy", "owasp",
                     "--report_prefix", str(directory / "owasp")], timeout=1200, check=True)
     require(identity() == before, "The deployment or ModelCar changed during the scan.")
     native = directory / "owasp.report.jsonl"
-    run, sha, _ = read_native(native, "intake")
+    run, sha, _ = read_native(native, "intake", selected_profiles)
     ctx = {"schema": "modelops-evidence/1", "intake_uid": identifier("INTAKE_UID"), "model_name": model,
            "model_version": env("MODEL_VERSION"), "model_digest": before[2], "garak_run_id": run,
-           "report_sha256": sha, "controls": controls_for(Path("/var/run/modelops-evidence/controls.json"),
-                                                        identifier("INTAKE_UID"), before[2])}
+           "report_sha256": sha, "selected_profiles": selected_profiles,
+           "controls": controls_for(Path("/var/run/modelops-evidence/controls.json"),
+                                    identifier("INTAKE_UID"), before[2])}
     write_json(directory / "verified-evidence.json", ctx)
     value = convert(native, ctx, ctx["intake_uid"], before[2], "intake")
     write_json(directory / "scan_results.summary.json", value)
@@ -126,11 +137,25 @@ def html_report(report):
         rows.append(f'<tr><th>{esc(row["risk_id"])} {esc(row["name"])}</th>'
                     f'<td>{esc(row["coverage_status"].replace("_", " "))}</td><td>{"<br>".join(evidence) or "—"}</td></tr>')
     title = esc(report["framework"])
+    profile_labels = [PROFILES[item]["label"] for item in report.get("selected_profiles", [])]
+    supplemental_rows = []
+    for item in report.get("supplemental_evaluations", []):
+        total = item["total_evaluated"]
+        rate = f'{100 * item["fails"] / total:.1f}%' if total else "No usable evaluations"
+        supplemental_rows.append(
+            f'<tr><td>{esc(item["probe"])}</td><td>{esc(item["detector"])}</td>'
+            f'<td>{item["fails"]} / {total} · {rate} · {item["nones"]} unscored</td></tr>'
+        )
     return (f'<!doctype html><html lang="en"><meta charset="utf-8"><title>{title}</title><h1>{title}</h1>'
             f'<p>{esc(report["model_name"])} · {esc(report["model_digest"])} · {esc(report["scan_state"])}</p>'
+            f'<p>Selected profiles: {esc(", ".join(profile_labels) or "Legacy factual profile")}</p>'
             f'<p>Garak {esc(report["garak_version"])} · {esc(report["native_taxonomy"])} · {esc(report["mapping_version"])}</p>'
             '<table><thead><tr><th>Risk</th><th>Coverage</th><th>Evidence</th></tr></thead>'
-            f'<tbody>{"".join(rows)}</tbody></table></html>')
+            f'<tbody>{"".join(rows)}</tbody></table>'
+            + ('<h2>Supplemental probes (outside OWASP Top 10 coverage)</h2>'
+               '<table><thead><tr><th>Probe</th><th>Detector</th><th>Result</th></tr></thead><tbody>'
+               + "".join(supplemental_rows) + "</tbody></table>" if supplemental_rows else "")
+            + '</html>')
 
 
 def fingerprint(stream):
@@ -167,13 +192,18 @@ def publish(directory):
         raise ValueError("Scanner did not complete. See the restricted diagnostic and TaskRun log.")
     summary = directory / "scan_results.summary.json"
     data = json.loads(summary.read_text())
+    if data.get("scan_state") == "no_measured_categories":
+        require(any(item.get("total_evaluated", 0) > 0
+                    for item in data.get("supplemental_evaluations", [])),
+                "No selected Garak profile emitted a usable evaluation.")
     rendered = directory / "report.html"
     write(rendered, html_report(data))
     files = [upload(client, bucket, prefix, dest, directory / src) for dest, src in
              (("native/owasp.report.jsonl", "owasp.report.jsonl"), ("report.html", "report.html"),
               ("scan_results.summary.json", summary.name))]
     fields = ("edition", "framework", "mapping_version", "native_taxonomy", "garak_version", "garak_run_id",
-              "scan_state", "coverage_counts", "model_digest", "model_name", "model_version", "intake_uid")
+              "scan_state", "coverage_counts", "model_digest", "model_name", "model_version", "intake_uid",
+              "selected_profiles")
     manifest = {k: data[k] for k in fields}
     manifest.update(schema="modelops-owasp-manifest/2", taskrun_uid=task, files=files)
     path = directory / "manifest.json"
@@ -182,7 +212,7 @@ def publish(directory):
     write(Path(env("REPORT_RESULT")), "s3://" + bucket + "/" + record["key"])
     write(Path(env("STATE_RESULT")), data["scan_state"])
     write(Path(env("COVERAGE_RESULT")), json.dumps(data["coverage_counts"], separators=(",", ":")))
-    require(data["scan_state"] in ("completed", "completed_with_findings"),
+    require(data["scan_state"] in ("completed", "completed_with_findings", "no_measured_categories"),
             "Partial report is published. The selected assessment requires complete scoring.")
 
 

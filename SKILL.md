@@ -63,7 +63,8 @@ Key pipeline parameters (set via the model intake UI form or PipelineRun):
 - `model-id`: HuggingFace model ID (default: `ibm-granite/granite-3.3-2b-instruct`)
 - `modelcar-image`: Optional explicit modelcar OCI image ref
 - `model-source`, `source-uri`: Source selector and locator for Hugging Face, S3, HTTPS or OCI inputs
-- `run-garak-owasp`: Set to `"true"` to run the opt-in OWASP LLM 2025 assessment; default is off
+- `run-garak-owasp`: Set to `"true"` to run selected Garak profiles; default is off
+- `garak-owasp-profiles`: Comma-separated allowlisted profiles: `factual`, `promptinject`, `dan`, `profanity`; default is `factual`
 - `model-name`: Kubernetes-safe deployment identifier (becomes Helm release name + endpoint hostname)
 - `model-version`: Registry version label (e.g. `v1`)
 - `authorized-viewers`: Comma-separated users/groups for RHOAI dashboard visibility. Prefix with `group:` for OpenShift Groups.

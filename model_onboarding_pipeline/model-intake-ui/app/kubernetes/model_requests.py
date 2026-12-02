@@ -2,6 +2,8 @@ import logging
 import re
 from urllib.parse import urlencode, urlsplit
 
+from app.garak_profiles import normalize_profile_ids, profile_labels
+
 from app.config import PIPELINE_NAMESPACE, MODELREQUEST_GROUP, MODELREQUEST_VERSION, MODELREQUEST_PLURAL
 from app.kubernetes.client import custom_api, core_api
 
@@ -203,6 +205,14 @@ def owasp_status(pr):
     params = _pipelinerun_params(pr)
     if params.get("run-garak-owasp") != "true":
         return {"label": "Off"}
+    raw_profiles = params.get("garak-owasp-profiles", "factual")
+    selected_profiles, unknown_profiles = normalize_profile_ids(raw_profiles)
+    selected_labels = profile_labels(selected_profiles)
+    if unknown_profiles:
+        selected_labels = ["Unsupported profile selection"]
+    elif not selected_labels:
+        selected_labels = ["No profile selected"]
+    profile_info = {"profiles": selected_labels}
     meta = pr["metadata"]
     ns, uid = meta["namespace"], meta["uid"]
     selector = "tekton.dev/pipelineRun={},tekton.dev/pipelineTask=garak-owasp-scan".format(meta["name"])
@@ -211,18 +221,18 @@ def owasp_status(pr):
                                                           label_selector=selector)
     except Exception as exc:
         logger.warning("could not read OWASP task status: %s", exc)
-        return {"label": "Status unavailable"}
+        return {"label": "Status unavailable", **profile_info}
     owned = [r for r in found.get("items", []) if any(ref.get("uid") == uid
              for ref in r.get("metadata", {}).get("ownerReferences", []))]
     if not owned:
         terminal = any(c.get("type") == "Succeeded" and c.get("status") in ("True", "False")
                        for c in pr.get("status", {}).get("conditions", []))
-        return {"label": "Did not run" if terminal else "Pending"}
+        return {"label": "Did not run" if terminal else "Pending", **profile_info}
     task = max(owned, key=lambda r: r["metadata"].get("creationTimestamp", ""))
     status = task.get("status", {})
     condition = next((c for c in status.get("conditions", []) if c.get("type") == "Succeeded"), {})
     labels = {"True": "Completed", "False": "Failed", "Unknown": "Running"}
-    result = {"label": labels.get(condition.get("status"), "Pending")}
+    result = {"label": labels.get(condition.get("status"), "Pending"), **profile_info}
     fields = {r["name"]: r.get("value") for r in status.get("results", []) if "name" in r}
     uri = fields.get("report-uri")
     if not isinstance(uri, str):

@@ -959,7 +959,10 @@ def list_bucket_objects(client, bucket):
                 if bucket not in publication_buckets(reader) or not match or match["file"] != "manifest.json":
                     continue
                 try:
-                    verified = reader.committed_summary(client, bucket, key, match)
+                    if reader is benchmark_view:
+                        verified = reader.committed_summary(client, bucket, key, match, with_details=False)
+                    else:
+                        verified = reader.committed_summary(client, bucket, key, match)
                 except ValueError:
                     continue
                 except ClientError as exc:
@@ -1105,6 +1108,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         .owasp-report { overflow-x: auto; }
         .owasp-report td { vertical-align: top; overflow-wrap: anywhere; }
         .owasp-report small { display: block; color: var(--muted); }
+        .benchmark-pages { display: flex; align-items: center; gap: .75rem; margin-top: .5rem; }
+        .benchmark-pages button { cursor: pointer; }
         .owasp-report p { margin: 0 0 .55em; }
         .badge-guardrail { background: #ecfeff; color: #0e7490; }
         .badge-guidellm { background: var(--primary-light); color: var(--primary); }
@@ -1318,6 +1323,83 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 <th>Reported metrics</th><th>Evaluation ID</th></tr></thead><tbody>${companions}</tbody></table></section>` : ''}`;
         }
 
+        function renderBenchmarkDetails(detail) {
+            if (!detail) return '<section class="card"><h3>Benchmark details</h3><p>This historical report contains the summary only.</p></section>';
+            const job = detail.evaluation;
+            const archive = detail.logs;
+            const label = {complete: 'Complete', partial: 'Partial', unavailable: 'Unavailable'}[archive.status];
+            return `<section class="card owasp-report"><h3>Benchmark details · ${esc(detail.benchmark_id)}</h3>
+                ${job ? `<table class="meta-table" aria-label="EvalHub execution details"><tbody>
+                    <tr><th scope="row">EvalHub job</th><td>${esc(job.evaluation_id)}</td></tr>
+                    <tr><th scope="row">Provider</th><td>${esc(job.provider_id)}</td></tr>
+                    <tr><th scope="row">Execution status</th><td>${esc(job.state.replace(/_/g, ' '))}</td></tr>
+                    ${job.created_at ? `<tr><th scope="row">Created</th><td>${esc(job.created_at)}</td></tr>` : ''}
+                    ${job.updated_at ? `<tr><th scope="row">Last updated</th><td>${esc(job.updated_at)}</td></tr>` : ''}
+                    ${job.benchmark_index === undefined ? '' : `<tr><th scope="row">Benchmark index</th><td>${esc(job.benchmark_index)}</td></tr>`}
+                    </tbody></table>` : '<p>This report has no verified live EvalHub job.</p>'}
+                ${job?.members?.length ? '<h4>Benchmark progress</h4><div id="benchmark-progress"></div>' : ''}
+                ${job?.probes?.length ? '<h4>Probe results</h4><div id="benchmark-probes"></div>' : ''}
+                ${job?.probes_omitted ? `<p>${esc(job.probes_omitted)} additional probes exceeded the publication limit.</p>` : ''}
+                ${job?.metrics?.length ? '<h4>Detailed measurements</h4><div id="benchmark-measurements"></div>' : ''}
+                ${job?.metrics_omitted ? `<p>${esc(job.metrics_omitted)} additional measurements exceeded the publication limit.</p>` : ''}
+                <h4>Access logs · ${esc(label)}</h4>
+                ${archive.streams.length ? '<p>Download the gzip objects from S3 using an account with access to the report bucket.</p><div id="benchmark-log-streams"></div><small id="log-copy-status" role="status"></small>' : '<p>No archived log streams are available.</p>'}
+                ${archive.issues.length ? '<h4>Collection notes</h4><div id="benchmark-log-issues"></div>' : ''}
+                </section>`;
+        }
+
+        function pageBenchmarkTable(id, title, headings, rows, renderCells) {
+            const target = document.getElementById(id);
+            if (!target || !rows.length) return;
+            let offset = 0;
+            const perPage = 25;
+            const draw = () => {
+                const end = Math.min(offset + perPage, rows.length);
+                const nav = rows.length > perPage ? `<nav class="benchmark-pages" aria-label="${title} pages">
+                    <button type="button" data-prev ${offset === 0 ? 'disabled' : ''}>Previous</button>
+                    <span aria-live="polite">${offset + 1}–${end} of ${rows.length}</span>
+                    <button type="button" data-next ${end >= rows.length ? 'disabled' : ''}>Next</button></nav>` : '';
+                target.innerHTML = `<table aria-label="${title}"><thead><tr>${headings.map(h => '<th>' + h + '</th>').join('')}</tr></thead>
+                    <tbody>${rows.slice(offset, end).map(row => '<tr>' + renderCells(row) + '</tr>').join('')}</tbody></table>${nav}`;
+                target.querySelector('[data-prev]')?.addEventListener('click', () => { offset -= perPage; draw(); });
+                target.querySelector('[data-next]')?.addEventListener('click', () => { offset += perPage; draw(); });
+            };
+            draw();
+        }
+
+        function bindBenchmarkDetails(detail) {
+            if (!detail) return;
+            pageBenchmarkTable('benchmark-progress', 'Benchmark progress',
+                ['Provider / benchmark', 'Status', 'Started', 'Completed'], detail.evaluation?.members || [], m =>
+                    `<td>${esc(m.provider_id)}<small>${esc(m.benchmark_id)}</small></td>
+                    <td>${esc(m.state || '—')}<small>${esc((m.phase || '').replace(/_/g, ' '))}</small></td>
+                    <td>${esc(m.started_at || '—')}</td><td>${esc(m.completed_at || '—')}</td>`);
+            pageBenchmarkTable('benchmark-probes', 'Probe results', ['Probe', 'Findings', 'Evaluated', 'Rate'],
+                detail.evaluation?.probes || [], p => `<td>${esc(p.name)}</td><td>${esc(p.fails ?? '—')}</td>
+                    <td>${esc(p.total ?? '—')}</td><td>${p.rate === undefined ? '—' : (p.rate * 100).toFixed(2) + '%'}</td>`);
+            pageBenchmarkTable('benchmark-measurements', 'Detailed measurements', ['Metric', 'Value'],
+                detail.evaluation?.metrics || [], m => `<td>${esc(m.name)}</td><td>${esc(m.value)}</td>`);
+            pageBenchmarkTable('benchmark-log-streams', 'Archived access logs',
+                ['Log source', 'Instance', 'Bytes', 'Private S3 object'], detail.logs.streams, s =>
+                    `<td>${esc(s.pod)}<small>${esc(s.container)}</small></td><td>${esc(s.instance)}</td>
+                    <td>${esc(s.sourceBytes)}<small>${esc(s.bytes)} compressed</small></td>
+                    <td><code>${esc(s.uri)}</code><small>SHA-256 · ${esc(s.sha256)}</small>
+                    <button type="button" data-copy-log="${esc(s.uri)}">Copy S3 URI</button></td>`);
+            document.getElementById('benchmark-log-streams')?.addEventListener('click', async event => {
+                const button = event.target.closest('[data-copy-log]');
+                if (!button) return;
+                const status = document.getElementById('log-copy-status');
+                try {
+                    await navigator.clipboard.writeText(button.dataset.copyLog);
+                    status.textContent = 'S3 URI copied.';
+                } catch {
+                    status.textContent = 'Select and copy the S3 URI shown in the table.';
+                }
+            });
+            pageBenchmarkTable('benchmark-log-issues', 'Collection notes', ['Source', 'Reason'], detail.logs.issues, i =>
+                `<td>${esc([i.pod, i.container, i.instance].filter(Boolean).join(' / ') || 'Evaluation')}</td><td>${esc(i.reason)}</td>`);
+        }
+
         function renderOwasp(rows, supplemental) {
             if (!Array.isArray(rows)) return '';
             const scoped = rows.some(row => typeof row.requested === 'boolean');
@@ -1390,11 +1472,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                 </div>
                 ${renderOwasp(payload.owaspRisks, payload.supplementalEvaluations)}
                 ${renderBenchmarkRows(payload.benchmarkRows)}
+                ${payload.fileType === 'garak-benchmarks' ? renderBenchmarkDetails(payload.benchmarkDetails) : ''}
                 ${profiles ? `<div class="card"><h3>Profiles</h3><table><thead><tr><th>Profile</th><th>Attack success rate</th><th>Attacks</th><th>Gate</th></tr></thead><tbody>${profiles}</tbody></table></div>` : ''}
                 ${probes ? `<div class="card"><h3>${payload.fileType === 'openshift-qa' ? 'Gold vs model answer' : 'Probes'}</h3><table><thead><tr><th>${payload.fileType === 'openshift-qa' ? 'Gold' : 'Profile'}</th><th>${payload.fileType === 'openshift-qa' ? 'Answer' : 'Probe'}</th><th>Attacks</th><th>Success rate</th></tr></thead><tbody>${probes}</tbody></table></div>` : ''}
                 ${table ? `<div class="card"><h3>${payload.fileType === 'openshift-qa' ? 'Questions' : 'Tasks'}</h3><table><thead><tr><th>${payload.fileType === 'openshift-qa' ? 'Question' : 'Task'}</th><th>Metric</th><th>Value</th><th>Rating</th><th>StdErr</th></tr></thead><tbody>${table}</tbody></table></div>` : ''}
                 ${strategies}
             `;
+            bindBenchmarkDetails(payload.benchmarkDetails);
             const selectedOnly = document.getElementById('owasp-selected-only');
             if (selectedOnly) selectedOnly.addEventListener('change', () => {
                 app.querySelectorAll('[data-owasp-requested="false"]').forEach(row => { row.hidden = selectedOnly.checked; });

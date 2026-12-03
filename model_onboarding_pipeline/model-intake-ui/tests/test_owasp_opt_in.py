@@ -35,6 +35,8 @@ class BenchmarkInputs(HTMLParser):
         name = attrs.get("name")
         if tag == "input" and name == "run-garak-benchmarks":
             self.toggle = attrs
+        if tag == "input" and name == "garak-fail-on-criteria":
+            self.policy = attrs
         if tag == "select":
             self.reading_select = name == "garak-benchmark-id"
             if self.reading_select:
@@ -68,6 +70,8 @@ class OptInTests(unittest.TestCase):
         self.assertNotIn("multiple", form.select)
         self.assertTrue(all("selected" not in option for option in form.options.values()))
         self.assertNotIn("Select all", html)
+        self.assertNotIn("checked", form.policy)
+        self.assertIn("disabled", form.policy)
         self.assertIn("Import a Garak benchmark result", html)
         self.assertIn("Register the model evaluation in EvalHub", html)
         self.assertNotIn("LLM01:2025", html)
@@ -97,6 +101,7 @@ class OptInTests(unittest.TestCase):
                         params = {item["name"]: item["value"] for item in body["spec"]["params"]}
                         self.assertEqual(params["run-garak-benchmarks"], "true")
                         self.assertEqual(params["garak-benchmark-id"], name)
+                        self.assertEqual(params["garak-fail-on-criteria"], "false")
                         self.assertNotIn("garak-benchmark-ids", params)
                         self.assertNotIn("run-garak-owasp", params)
                         self.assertNotIn("security-s3-bucket", params)
@@ -104,6 +109,19 @@ class OptInTests(unittest.TestCase):
                 **ENABLED, "garak-benchmark-id": "avid", "garak-benchmark-ids": "avid"
             }).status_code, 302)
             self.assertEqual(create.call_count, 2 * len(IDS) + 1)
+
+    def test_strict_policy_reaches_pipelinerun_and_invalid_policy_is_rejected(self):
+        client = self.app.test_client()
+        with patch.object(model_requests, "custom_api") as kube, patch.object(intake, "resolve_evalhub_host", return_value=""):
+            create = kube.return_value.create_namespaced_custom_object
+            data = {**ENABLED, "garak-benchmark-id": "quality", "garak-fail-on-criteria": "true"}
+            self.assertEqual(client.post("/intake/submit", data=data).status_code, 302)
+            params = {p["name"]: p["value"] for p in create.call_args.kwargs["body"]["spec"]["params"]}
+            self.assertEqual(params["garak-fail-on-criteria"], "true")
+            for value in ("tru", ["true", "false"]):
+                data["garak-fail-on-criteria"] = value
+                self.assertEqual(client.post("/intake/submit", data=data).status_code, 400)
+            self.assertEqual(create.call_count, 1)
 
     def test_empty_unknown_and_mixed_scopes_do_not_start_a_run(self):
         client = self.app.test_client()

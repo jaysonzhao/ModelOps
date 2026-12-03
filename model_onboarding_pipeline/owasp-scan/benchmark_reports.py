@@ -18,6 +18,8 @@ INPUT_SCHEMA = "modelops-garak-benchmark-evidence/1"
 INPUT_SCHEMA_V2 = "modelops-garak-benchmark-evidence/2"
 SUMMARY_SCHEMA = "modelops-garak-benchmark-report/1"
 MANIFEST_SCHEMA = "modelops-garak-benchmark-manifest/1"
+DETAILS_SCHEMA = "modelops-garak-benchmark-details/1"
+MAX_DETAILS_BYTES = 4 * 1024 * 1024
 MAX_INPUT_BYTES = 128 * 1024
 MAX_SAFE_INTEGER = 2**53 - 1
 UID = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
@@ -199,13 +201,13 @@ def staged_row(intake, digest, benchmark, evalhub_check):
     return {"benchmark_id": benchmark, "status": "missing", "source_checks": checks, "reason": reason}
 
 
-def evaluation_row(intake, digest, benchmark):
+def evaluation_row(intake, digest, benchmark, observation):
     evalhub_check = "unconfigured"
     if any(os.environ.get("EVALHUB_READER_" + key) for key in ("URL", "TOKEN", "TENANT", "OWNER", "CA", "POLL_TIMEOUT_SECONDS")):
         from evalhub_reader import ERROR_REASONS, EvaluationReadError, read_completed_benchmark
 
         try:
-            doc = read_completed_benchmark(intake, digest, benchmark)
+            doc = read_completed_benchmark(intake, digest, benchmark, observation=observation)
         except EvaluationReadError as exc:
             reason = exc.reason if exc.reason in ERROR_REASONS else "EvalHub lookup failed."
             return {"benchmark_id": benchmark, "status": "evaluation_error", "reason": reason}
@@ -330,7 +332,8 @@ def main():
     output_bucket = os.environ["S3_BUCKET"]
     require(output_bucket, "Missing benchmark S3 output bucket.")
     print(f"Looking for completed Garak benchmark {benchmark} for intake {intake}.", flush=True)
-    row = evaluation_row(intake, digest, benchmark)
+    observation = {}
+    row = evaluation_row(intake, digest, benchmark, observation)
     state = {"reported": "complete", "missing": "evidence_gaps", "evaluation_error": "evaluation_error"}[row["status"]]
     if row.get("failed_benchmarks") or "failed" in (row.get("benchmark_verdict"), row.get("evaluation_verdict")):
         state = "benchmark_failed"
@@ -340,9 +343,28 @@ def main():
     with closing(storage(os.environ.get("S3_ENDPOINT"), os.environ.get("AWS_ACCESS_KEY_ID"),
                          os.environ.get("AWS_SECRET_ACCESS_KEY"), os.environ.get("AWS_SESSION_TOKEN"))) as publisher:
         prefix = f"modelops/{intake}/garak-benchmarks/{task}/"
+        if observation:
+            from garak_logs import archive_logs
+
+            try:
+                logs = archive_logs(publisher, output_bucket, prefix, observation["evaluation_id"],
+                                    benchmark, observation["provider_id"], observation.get("benchmark_index"))
+            except RuntimeError as exc:
+                raise ReportError("Benchmark logs could not be published and verified in S3.") from exc
+            if observation["state"] in ("pending", "running"):
+                if logs["status"] == "complete":
+                    logs["status"] = "partial"
+                logs["issues"].append({"reason": "job_still_running"})
+        else:
+            logs = {"status": "unavailable", "streams": [], "issues": [{"reason": "no_verified_live_job"}]}
+        details = {"schema": DETAILS_SCHEMA, "intake_uid": intake, "taskrun_uid": task, "model_digest": digest,
+                   "benchmark_id": benchmark, "evaluation": observation or None, "logs": logs}
+        encoded = json_bytes(details)
+        require(len(encoded) <= MAX_DETAILS_BYTES, "Benchmark detail index exceeds the supported report size.")
+        detail_file = put_verified(publisher, output_bucket, prefix + "details.json", encoded, "application/json")
         files = [put_verified(publisher, output_bucket, prefix + "summary.json", json_bytes(summary), "application/json"),
                  put_verified(publisher, output_bucket, prefix + "report.html", render_html(summary), "text/html")]
-        manifest = dict(identity, schema=MANIFEST_SCHEMA, files=files)
+        manifest = dict(identity, schema=MANIFEST_SCHEMA, files=files, details=detail_file)
         key = prefix + "manifest.json"
         put_verified(publisher, output_bucket, key, json_bytes(manifest), "application/json")
     uri = f"s3://{output_bucket}/{key}"
@@ -356,6 +378,7 @@ def main():
         detail += " failed criteria: " + ", ".join(f'{x["provider_id"]}/{x["benchmark_id"]}' for x in row["failed_benchmarks"])
     if "reason" in row:
         detail += f' ({row["reason"]})'
+    print(f"Log archive: {logs['status']}, {len(logs['streams'])} streams, {len(logs['issues'])} issues.", flush=True)
     print(f"Benchmark {benchmark}: {detail}. scan-state={state}. Verified manifest: {uri}", flush=True)
 
 

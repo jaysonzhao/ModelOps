@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from botocore.exceptions import ClientError
 
@@ -110,7 +110,7 @@ class BenchmarkReportsTest(unittest.TestCase):
                 result = self.document(key, provider="garak-kfp" if key == "intents" else "garak")
                 with patch("evalhub_reader.read_completed_benchmark", return_value=result) as reader:
                     reports.main()
-                reader.assert_called_once_with(self.root, self.digest, key)
+                reader.assert_called_once_with(self.root, self.digest, key, observation=ANY)
                 self.assertEqual(self.source.reads, [])
                 row, = json.loads(self.stored("summary.json"))["rows"]
                 self.assertEqual(row["source"], "evalhub")
@@ -150,6 +150,43 @@ class BenchmarkReportsTest(unittest.TestCase):
                 self.assertIn(reason.encode(), self.stored("report.html"))
                 self.assertTrue(self.publisher.writes[-1].endswith("manifest.json"))
 
+    def test_bound_failed_and_timed_out_jobs_publish_verified_archive_index(self):
+        from evalhub_reader import EvaluationReadError, FAILED, TIMEOUT
+
+        for state, reason in (("failed", FAILED), ("running", TIMEOUT)):
+            def observe(uid, digest, benchmark, *, observation):
+                observation.update(evaluation_id="verified-job", provider_id="garak", state=state, benchmark_index=0)
+                raise EvaluationReadError(reason)
+            self.publisher.data.clear()
+            archive = {"status": "complete", "streams": [], "issues": []}
+            with self.subTest(state=state), patch.dict(os.environ, {"EVALHUB_READER_URL": "https://eval.test"}), \
+                 patch("evalhub_reader.read_completed_benchmark", side_effect=observe), \
+                 patch("garak_logs.archive_logs", return_value=archive) as collect:
+                reports.main()
+                collect.assert_called_once_with(self.publisher, "reports", self.prefix, "verified-job", "quality", "garak", 0)
+                raw = self.stored("details.json")
+                detail = json.loads(raw)
+                self.assertEqual(detail["evaluation"]["state"], state)
+                self.assertEqual(detail["logs"]["status"], "partial" if state == "running" else "complete")
+                self.assertEqual(detail["benchmark_id"], "quality")
+                manifest = json.loads(self.stored("manifest.json"))
+                self.assertEqual(manifest["details"], {"key": self.prefix + "details.json",
+                                 "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
+                self.assertEqual(manifest["state"], "evaluation_error")
+                self.assertEqual(self.publisher.writes[-1], self.prefix + "manifest.json")
+
+    def test_storage_failure_while_archiving_blocks_manifest(self):
+        def observe(uid, digest, benchmark, *, observation):
+            observation.update(evaluation_id="verified-job", provider_id="garak", state="completed", benchmark_index=0)
+            return self.document(benchmark)
+        with patch.dict(os.environ, {"EVALHUB_READER_URL": "https://eval.test"}), \
+             patch("evalhub_reader.read_completed_benchmark", side_effect=observe), \
+             patch("garak_logs.archive_logs", side_effect=RuntimeError("store failure")), \
+             self.assertRaisesRegex(reports.ReportError, "verified in S3"):
+            reports.main()
+        self.assertFalse(self.publisher.writes)
+        self.assertFalse((self.work / "uri").exists())
+
     def test_remote_identity_or_non_numeric_metric_never_creates_measurement(self):
         for changed in ({"intake_uid": "wrong"}, {"benchmark_id": "avid"}, {"metrics": [{"name": "accuracy", "value": None}]}):
             doc = dict(self.document("quality"), **changed)
@@ -185,7 +222,7 @@ class BenchmarkReportsTest(unittest.TestCase):
         manifest = json.loads(self.stored("manifest.json"))
         self.assertEqual(manifest["schema"], reports.MANIFEST_SCHEMA)
         self.assertEqual(summary["schema"], reports.SUMMARY_SCHEMA)
-        self.assertEqual(self.publisher.writes, [self.prefix + f for f in ("summary.json", "report.html", "manifest.json")])
+        self.assertEqual(self.publisher.writes, [self.prefix + f for f in ("details.json", "summary.json", "report.html", "manifest.json")])
         for field in ("intake_uid", "taskrun_uid", "model_digest", "provider_family", "selected_benchmarks", "state"):
             self.assertEqual(manifest[field], summary[field])
         for item in manifest["files"]:

@@ -12,6 +12,7 @@ REPORTER = "garak-benchmark-reports"
 GATE = "verify-garak-benchmark-result"
 HANDOFF = "create-promotion-handoff"
 SELECTION = "garak-benchmark-id"
+FAIL_ON_CRITERIA = "garak-fail-on-criteria"
 CHECKOUT = Path(__file__).resolve().parents[2]
 DEFINITION = CHECKOUT / "model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipeline.yaml"
 
@@ -45,7 +46,6 @@ def changes(live, desired):
     target = indexed(desired["spec"]["tasks"])
     params = indexed(live["spec"]["params"])
     proposed_params = indexed(desired["spec"]["params"])
-    desired_param = proposed_params[SELECTION][1]
     ops = []
     if REPORTER not in tasks:
         # Use the existing pre-benchmark upgrade logic to introduce its optional Task and defaults.
@@ -70,12 +70,14 @@ def changes(live, desired):
             else:
                 require(key == "benchmark-id", f"Missing original reporter binding {key}.")
                 ops.append({"op": "add", "path": f"/spec/tasks/{idx}/params/-", "value": binding})
-    if SELECTION not in params:
-        ops.append({"op": "add", "path": "/spec/params/-", "value": desired_param})
-    else:
-        current_param = params[SELECTION][1]
-        require(current_param.get("type") == desired_param["type"] and current_param.get("default") == "",
-                f"Conflicting {SELECTION} type or default.")
+    for name in (SELECTION, FAIL_ON_CRITERIA):
+        desired_param = proposed_params[name][1]
+        if name not in params:
+            ops.append({"op": "add", "path": "/spec/params/-", "value": desired_param})
+        else:
+            current_param = params[name][1]
+            require(all(current_param.get(key) == desired_param[key] for key in ("type", "default")),
+                    f"Conflicting {name} type or default.")
 
     require("teardown-model" in tasks["publish-modelcar"][1].get("runAfter", []),
             "Image publication must wait for teardown.")
@@ -83,11 +85,14 @@ def changes(live, desired):
     require("publish-modelcar" in handoff.get("runAfter", []), "Promotion handoff must wait for image publication.")
     desired_gate = target[GATE][1]
     if GATE in tasks:
-        existing = tasks[GATE][1]
+        gate_index, existing = tasks[GATE]
         check_gate_conditions(existing, desired_gate)
         current = indexed(existing.get("params", []))
         for binding in desired_gate["params"]:
             key = binding["name"]
+            if key == FAIL_ON_CRITERIA and key not in current:
+                ops.append({"op": "add", "path": f"/spec/tasks/{gate_index}/params/-", "value": binding})
+                continue
             require(key in current and current[key][1]["value"] == binding["value"],
                     f"Conflicting gate binding for {key}.")
     else:
@@ -111,7 +116,8 @@ def install(namespace, apply):
     require({"benchmark-id", "benchmark-ids"} <= indexed(reporter.get("params", [])).keys()
             and "scan-state" in indexed(reporter.get("results", [])), "Install the updated reporting Task first.")
     gate = resource(oc, "get", "task.tekton.dev", GATE)["spec"]
-    require("scan-state" in indexed(gate.get("params", [])), "Install the benchmark gate Task first.")
+    require({"scan-state", FAIL_ON_CRITERIA} <= indexed(gate.get("params", [])).keys(),
+            "Install the updated benchmark gate Task first.")
     ops = changes(live, desired)
     if not ops:
         print("Single-benchmark pipeline wiring is already installed.")

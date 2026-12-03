@@ -5,6 +5,7 @@ All measurements, jobs and credentials in this script are offline fixtures.
 """
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import gzip
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -89,10 +90,62 @@ class EvalHubFixture(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
+class ArchiveFixture(EvalHubFixture):
+    """Serve a namespaced Kubernetes read API alongside the EvalHub fixture."""
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if not path.startswith(("/apis/batch/", "/api/v1/namespaces/")):
+            return super().do_GET()
+        if self.headers.get("Authorization") != "Bearer " + TOKEN:
+            return self.send_error(401)
+        query = parse_qs(urlsplit(self.path).query)
+        job, = self.server.jobs.values()
+        job_id = job["resource"]["id"]
+        base = f"/api/v1/namespaces/{TENANT}/pods"
+        if path == f"/apis/batch/v1/namespaces/{TENANT}/jobs":
+            labels = {"app": "evalhub", "component": "evaluation-job", "job_id": job_id,
+                      "benchmark_id": "quality", "provider_id": "garak", "benchmark_index": "0"}
+            if set(query["labelSelector"][0].split(",")) != {f"{k}={v}" for k, v in labels.items()}:
+                return self.send_error(400)
+            obj = {"items": [{"metadata": {"name": "job-fixture", "uid": "job-uid", "namespace": TENANT,
+                                            "labels": labels}}]}
+        elif path == base and query.get("labelSelector") == ["job-name=job-fixture"]:
+            owner = {"kind": "Job", "apiVersion": "batch/v1", "name": "job-fixture", "uid": "job-uid",
+                     "controller": True}
+            def status(name, restarts):
+                return {"name": name, "restartCount": restarts, "state": {"terminated": {"exitCode": 0}}}
+            pod = {"metadata": {"name": "pod-fixture", "uid": "pod-uid", "namespace": TENANT,
+                                "ownerReferences": [owner]},
+                   "spec": {"initContainers": [{"name": "setup"}], "containers": [{"name": "adapter"}]},
+                   "status": {"initContainerStatuses": [status("setup", 0)], "containerStatuses": [status("adapter", 1)]}}
+            obj = {"items": [pod]}
+        elif path == base + "/pod-fixture/log":
+            if set(query) - {"container", "timestamps", "previous"} or query.get("timestamps") != ["true"]:
+                return self.send_error(400)
+            stream = (query["container"][0], "previous" if query.get("previous") == ["true"] else "current")
+            if stream not in self.server.log_streams:
+                return self.send_error(403)
+            data = self.server.log_streams[stream]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        else:
+            return self.send_error(404)
+        data = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
 @contextmanager
 def evaluation_server(tmp):
     cert = write_test_certificate(tmp)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), EvalHubFixture)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ArchiveFixture)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(tmp/"cert.pem", tmp/"key.pem")
     server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -174,7 +227,7 @@ def get_object(s3, key):
 
 
 def case(s3, endpoint, server, cert, tmp, command, gate, name, identifier, jobs, staged, expected,
-         legacy=False, collection=False, provider="garak"):
+         legacy=False, collection=False, provider="garak", archive=None):
     uid = "root-" + name
     task = "task-" + name
     work = tmp / name
@@ -186,6 +239,13 @@ def case(s3, endpoint, server, cert, tmp, command, gate, name, identifier, jobs,
         if expected == "staged_failed":
             stage_exported_job(s3, work, uid, identifier, collection_job, provider)
             server.jobs.clear()
+    if archive:
+        job, = server.jobs.values()
+        if archive == "partial":
+            job["status"]["state"] = job["status"]["benchmarks"][0]["status"] = "failed"
+            del job["results"]
+        else:
+            job["results"]["benchmarks"][0]["metrics"]["quality.fixture_asr"] = 0.25
     if name == "wrong-digest":
         next(iter(server.jobs.values()))["custom"]["modelops_model_digest"] = "sha256:" + "b" * 64
     if staged and expected == "evalhub" and jobs == 1:
@@ -202,6 +262,14 @@ def case(s3, endpoint, server, cert, tmp, command, gate, name, identifier, jobs,
            "S3_ENDPOINT": endpoint, "S3_BUCKET": OUT, "AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test",
            "SOURCE_BUCKET": SRC, "SOURCE_ENDPOINT": endpoint, "SOURCE_ACCESS_KEY": "read", "SOURCE_SECRET_KEY": "read",
            "REPORT_RESULT": str(work / "uri"), "STATE_RESULT": str(work / "state")}
+    if archive:
+        # Route only the test process's Kubernetes origin and trust anchor to its loopback fixture.
+        env["GARAK_REPORT_NAMESPACE"] = TENANT
+        bootstrap = (
+            "import garak_logs, runpy, sys; garak_logs.API, garak_logs.CA = sys.argv[1:3]; "
+            "runpy.run_path(sys.argv[3], run_name='__main__')"
+        )
+        command = shlex.join([sys.executable, "-c", bootstrap, server.origin, str(tmp / "cert.pem"), str(WORKER)])
     logs = subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True, timeout=30)
     if expected == "invalid":
         assert logs.returncode != 0 and not (work / "uri").exists(), logs.stdout + logs.stderr
@@ -258,9 +326,44 @@ def case(s3, endpoint, server, cert, tmp, command, gate, name, identifier, jobs,
         if expected == "missing":
             assert row["source_checks"] == stored_row["source_checks"] == {"evalhub": "no_match", "staged_s3": "object_missing"}
             assert stored_row["reason"] in markup
-    decision = subprocess.run(["sh", "-c", gate], env={"BENCHMARK_STATE": state}, capture_output=True, timeout=5)
-    assert (decision.returncode == 0) == (state == "complete")
+    if archive:
+        verify_logs(s3, key, manifest, response.get_json()["benchmarkDetails"], server.log_streams, archive)
+    for policy in ("false", "true"):
+        decision = subprocess.run(["sh", "-c", gate], env={"BENCHMARK_STATE": state, "FAIL_ON_CRITERIA": policy},
+                                  capture_output=True, timeout=5)
+        allow = state == "complete" or (state == "benchmark_failed" and policy == "false")
+        assert (decision.returncode == 0) == allow, (state, policy, decision.stderr)
     print(f"{name}: {identifier} -> {expected}, {state}")
+
+
+def verify_logs(s3, manifest_key, manifest, details, expected_streams, archive):
+    api = viewer.app.test_client()
+    def client_read(key):
+        return api.get("/data", query_string={"bucket": OUT, "file": key})
+
+    ref = manifest["details"]
+    raw_detail = get_object(s3, ref["key"])
+    assert (len(raw_detail), hashlib.sha256(raw_detail).hexdigest()) == (ref["bytes"], ref["sha256"])
+    assert client_read(ref["key"]).status_code == 404
+    assert details["benchmark_id"] == "quality" and details["evaluation"]["provider_id"] == "garak"
+    if archive == "complete":
+        assert details["evaluation"]["probes"] == [{"name": "quality.fixture", "rate": 0.25}]
+        assert details["evaluation"]["state"] == "completed"
+    else:
+        assert details["evaluation"]["state"] == "failed"
+    logs = details["logs"]
+    assert logs["status"] == archive
+    assert [i["container"] for i in logs["issues"]] == (["setup"] if archive == "partial" else [])
+    assert {(s["container"], s["instance"]) for s in logs["streams"]} == set(expected_streams)
+    for stream in logs["streams"]:
+        key = stream["uri"].removeprefix(f"s3://{OUT}/")
+        assert key.startswith(manifest_key.removesuffix("manifest.json") + "logs/")
+        compressed = get_object(s3, key)
+        assert len(compressed) == stream["bytes"] and hashlib.sha256(compressed).hexdigest() == stream["sha256"]
+        original = expected_streams[stream["container"], stream["instance"]]
+        assert gzip.decompress(compressed) == original and len(original) == stream["sourceBytes"]
+        assert client_read(key).status_code == 404
+    assert b"private fixture line" not in client_read(manifest_key).data
 
 
 def old_report(s3):
@@ -311,8 +414,17 @@ def check():
                            ("ambiguous", "intents", 2, True, "error"), ("wrong-digest", "cwe", 1, True, "error"),
                            ("multiple", "quality,cwe", 0, False, "invalid")):
                 case(s3, endpoint, fixture, cert, Path(directory), command, gate, *params)
+            long_log = b"".join(f"private fixture line {n:05d}\n".encode() for n in range(12001))
+            fixture.log_streams = {("adapter", "current"): long_log, ("adapter", "previous"): b"previous adapter\n",
+                                   ("setup", "current"): b"init complete\n"}
+            case(s3, endpoint, fixture, cert, Path(directory), command, gate, "archive-complete", "quality",
+                 1, False, "evalhub", archive="complete")
+            del fixture.log_streams["setup", "current"]
+            case(s3, endpoint, fixture, cert, Path(directory), command, gate, "archive-partial", "quality",
+                 1, False, "error", archive="partial")
             old_report(s3)
-        print("Verified all nine IDs on both Garak providers, collections and per-member gates, source diagnostics, fallback and historical reports.")
+        print("Verified all nine IDs on both providers, advisory/strict gates, complete and partial private log "
+              "archives, viewer details, fallback and historical reports.")
     finally:
         moto.stop()
 

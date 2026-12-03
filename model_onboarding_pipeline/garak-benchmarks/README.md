@@ -54,7 +54,7 @@ The reporter checks an already running matching job until completion or the conf
 
 The intake selects one Garak profile. The matching EvalHub job may carry that one result or a collection with other benchmarks. The importer matches records by provider, benchmark ID and index. One matching Garak row, completed status and the original intake UID, owner, tenant, tag and model digest are required. A second matching row is ambiguous. The viewer displays LightEval and GuideLLM measurements from the same job separately from the selected safety metrics.
 
-The report shows the selected criterion and the overall evaluation criterion independently when EvalHub supplied them. It preserves the returned metric name, measured score and threshold, and shows score direction where supplied. A failed member criterion blocks promotion even when the returned aggregate passed. A completed evaluation with measurements and no recorded verdict keeps the existing measurement-only promotion rule. The original pass/fail decision and real measurements remain visible in S3.
+The report shows the selected criterion and the overall evaluation criterion independently when EvalHub supplied them. It preserves the returned metric name, measured score and threshold, and shows score direction where supplied. A failed member criterion is recorded even when the aggregate passed. Intake continues by default. Select “Block promotion on failed EvalHub criteria” in the intake form or set the PipelineRun string parameter `garak-fail-on-criteria` to `"true"` to enforce the recorded criteria. A completed evaluation with measurements and no recorded verdict keeps the existing measurement-only promotion rule. The original pass/fail decision and real measurements remain visible in S3.
 
 The article's capability examples are HellaSwag, ARC Easy and WinoGrande. OpenShift AI 3.5's catalog spells ARC Easy `arc:easy`. Check the installed catalog and primary metric with `bash model_onboarding_pipeline/evalhub/vllm/verify-reader.sh`. Preserve differences between raw and normalized accuracy. Use the separate `enable-lighteval.sh` only when you intend to add that provider to your local instance. Example thresholds and weights in the article apply to its specific collection. [Red Hat capability and safety benchmarking](https://developers.redhat.com/articles/2026/07/09/evalhub-capability-and-safety-benchmarking-ai-models#phase_1__defining_capability_benchmarks_with_lighteval)
 
@@ -177,7 +177,7 @@ The `report-uri` is the S3 URI of `manifest.json`. The output store must support
 | `scan-state` | Evidence and promotion decision |
 |---|---|
 | `complete` | The selected result has verified measurements and no recorded failed criterion. Handoff may proceed. |
-| `benchmark_failed` | The selected result has measurements and EvalHub recorded at least one failed criterion. The report is published and the gate blocks handoff. |
+| `benchmark_failed` | The selected result has measurements and EvalHub recorded at least one failed criterion. The report is published. Handoff proceeds by default and is blocked when `garak-fail-on-criteria` is `"true"`. |
 | `evidence_gaps` | The report records whether each source was unconfigured, or a configured lookup found no matching job or input object. The missing-result report is published, and the gate blocks handoff. |
 | `evaluation_error` | Lookup or verification of the provider evaluation failed. The diagnostic report is published, and the gate blocks handoff. |
 

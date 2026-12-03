@@ -7,18 +7,33 @@ spec:
   params:
   - name: scan-state
     type: string
+  - name: garak-fail-on-criteria
+    type: string
+    default: 'false'
+    description: Set true to block handoff when a published evaluation records failed criteria.
   steps:
   - name: verify
     image: image-registry.openshift-image-registry.svc:5000/vllm/modelops-garak-benchmark-reporter:v1
     env:
     - name: BENCHMARK_STATE
       value: $(params.scan-state)
+    - name: FAIL_ON_CRITERIA
+      value: $(params.garak-fail-on-criteria)
     script: |
       #!/bin/sh
       set -eu
+      case "$FAIL_ON_CRITERIA" in
+        true|false) ;;
+        *) echo 'garak-fail-on-criteria must be true or false.' >&2; exit 1 ;;
+      esac
       case "$BENCHMARK_STATE" in
         complete) echo 'The selected benchmark has measurements. Open the report for recorded criteria.'; exit 0 ;;
-        benchmark_failed) echo 'EvalHub recorded a failed criterion. Open the published report to see the benchmark and verdict.' >&2 ;;
+        benchmark_failed)
+          if [ "$FAIL_ON_CRITERIA" = false ]; then
+            echo 'EvalHub recorded failed criteria. Intake continues under the advisory policy. See the published report.'
+            exit 0
+          fi
+          echo 'EvalHub recorded failed criteria. The strict policy blocks handoff. See the published report.' >&2 ;;
         evidence_gaps) echo 'No matching evaluation was available. Open the published report for the EvalHub and staged S3 lookup outcomes.' >&2 ;;
         evaluation_error) echo 'The evaluation could not be verified. Open the published report for the reason.' >&2 ;;
         *) echo 'The report Task returned an unrecognized state. Check its results.' >&2 ;;

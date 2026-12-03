@@ -61,17 +61,27 @@ class BenchmarkReportWiringTests(unittest.TestCase):
         handoff = self.nodes["create-promotion-handoff"]
         self.assertIn("publish-modelcar", handoff["runAfter"])
         self.assertIn("verify-garak-benchmark-result", handoff["runAfter"])
-        self.assertEqual(gate["params"], [{"name": "scan-state",
-                                          "value": "$(tasks.garak-benchmark-reports.results.scan-state)"}])
+        self.assertEqual(self.defaults["garak-fail-on-criteria"], "false")
+        self.assertEqual(gate["params"], [
+            {"name": "scan-state", "value": "$(tasks.garak-benchmark-reports.results.scan-state)"},
+            {"name": "garak-fail-on-criteria", "value": "$(params.garak-fail-on-criteria)"}
+        ])
         gate_task = yaml.safe_load((PIPELINE / "verify-garak-benchmark-result-task.yaml").read_text())
         self.assertEqual(gate_task["metadata"]["name"], gate["taskRef"]["name"])
         step, = gate_task["spec"]["steps"]
-        self.assertEqual(step["env"], [{"name": "BENCHMARK_STATE", "value": "$(params.scan-state)"}])
+        params = {p["name"]: p for p in gate_task["spec"]["params"]}
+        self.assertEqual(params["garak-fail-on-criteria"]["default"], "false")
+        self.assertEqual(step["env"], [{"name": "BENCHMARK_STATE", "value": "$(params.scan-state)"},
+                                       {"name": "FAIL_ON_CRITERIA", "value": "$(params.garak-fail-on-criteria)"}])
         for state in ("complete", "evidence_gaps", "evaluation_error", "benchmark_failed", "", "unknown"):
-            with self.subTest(state=state):
-                result = subprocess.run(["sh", "-c", step["script"]], env=dict(os.environ, BENCHMARK_STATE=state),
-                                        capture_output=True)
-                self.assertEqual(result.returncode == 0, state == "complete")
+            for policy in ("false", "true", "invalid"):
+                with self.subTest(state=state, policy=policy):
+                    result = subprocess.run(["sh", "-c", step["script"]],
+                                            env=dict(os.environ, BENCHMARK_STATE=state, FAIL_ON_CRITERIA=policy),
+                                            capture_output=True)
+                    passed = policy in ("true", "false") and (state == "complete" or
+                             (state == "benchmark_failed" and policy == "false"))
+                    self.assertEqual(result.returncode == 0, passed)
 
     def test_import_only_step_isolated_from_publisher_destination(self):
         step, = self.task["steps"]

@@ -202,7 +202,7 @@
             <label><input type="checkbox" name="run-garak-benchmarks" value="true"
                 aria-describedby="garak-benchmark-hint" {% if defaults.get('run-garak-benchmarks') == 'true' %}checked{% endif %}>
                 Import a Garak benchmark result</label>
-            <p id="garak-benchmark-hint" class="form-hint">Register the model evaluation in EvalHub, or stage its completed result in S3. Missing evidence or a failed EvalHub criterion blocks promotion.</p>
+            <p id="garak-benchmark-hint" class="form-hint">Register the model evaluation in EvalHub, or stage its completed result in S3. Missing or unverifiable evidence blocks promotion.</p>
             <input type="hidden" name="garak-benchmark-id-present" value="true">
             <div class="garak-benchmark-field">
                 <label for="garak-benchmark-id">Benchmark ID</label>
@@ -215,6 +215,11 @@
                     {% endfor %}
                 </select>
             </div>
+            <label><input type="checkbox" id="garak-fail-on-criteria" name="garak-fail-on-criteria" value="true"
+                {% if defaults.get('garak-fail-on-criteria') == 'true' %}checked{% endif %}
+                {% if defaults.get('run-garak-benchmarks') != 'true' %}disabled{% endif %}>
+                Block promotion on failed EvalHub criteria</label>
+            <p class="form-hint">By default, the report records failed criteria and intake continues.</p>
         </div>
 
         <h3 style="margin-bottom:12px;font-size:15px">Promotion Environments</h3>
@@ -422,6 +427,7 @@
     const accessEl = document.querySelector('[name="authorized-viewers"]');
     const benchmarkToggle = document.querySelector('[name="run-garak-benchmarks"]');
     const benchmarkSelect = document.getElementById('garak-benchmark-id');
+    const failOnCriteria = document.getElementById('garak-fail-on-criteria');
 
     function setText(id, value) {
         const node = document.getElementById(id);
@@ -443,7 +449,9 @@
         }
         setText('review-access', (accessEl && accessEl.value) || '(not set)');
         benchmarkSelect.disabled = !benchmarkToggle.checked;
-        setText('review-benchmarks', benchmarkToggle.checked ? 'Requested' : 'Off');
+        failOnCriteria.disabled = !benchmarkToggle.checked;
+        setText('review-benchmarks', benchmarkToggle.checked
+            ? (failOnCriteria.checked ? 'Requested · block on failed criteria' : 'Requested · advisory criteria') : 'Off');
         setText('review-benchmark-id', benchmarkToggle.checked
             ? (benchmarkSelect.value || 'Choose one benchmark') : 'Off');
 

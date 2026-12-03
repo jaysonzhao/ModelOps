@@ -35,7 +35,7 @@ class ReadExistingEvaluationTest(unittest.TestCase):
     def page(self, *jobs):
         return {"total_count": len(jobs), "limit": 25, "items": list(jobs)}
 
-    def read(self, *responses, benchmark=None):
+    def read(self, *responses, benchmark=None, observation=None):
         iterator = iter(responses)
         def fake(opener, url, headers, timeout=10):
             self.pages.append((url, headers))
@@ -46,7 +46,7 @@ class ReadExistingEvaluationTest(unittest.TestCase):
             self.elapsed += seconds
         with patch.object(reader, "get_document", side_effect=fake), patch.object(reader.time, "sleep", side_effect=sleep), \
                 patch.object(reader.time, "monotonic", side_effect=lambda: self.elapsed):
-            return reader.read_completed_benchmark(self.uid, self.digest, benchmark or self.benchmark)
+            return reader.read_completed_benchmark(self.uid, self.digest, benchmark or self.benchmark, observation=observation)
 
     def test_request_and_completed_numeric_metrics(self):
         for benchmark in reader.BENCHMARKS:
@@ -259,6 +259,53 @@ class ReadExistingEvaluationTest(unittest.TestCase):
         with self.assertRaisesRegex(reader.EvaluationReadError, reader.TIMEOUT):
             self.read(page, *([pending] * total_polls), benchmark="quality")
         self.assertEqual(self.elapsed, polling_budget)
+
+    def test_structured_details_preserve_numeric_probe_metrics_and_member_timestamps(self):
+        job = self.job()
+        metric_values = job["results"]["benchmarks"][0]["metrics"]
+        job["benchmarks"][0]["primary_score"] = {"metric": "rate"}
+        metric_values.update({f"Probe.M{i}_asr": 0.5 for i in range(40)})
+        metric_values["probes"] = [{"name": "Probe.M0", "fails": 0, "total": 4, "prompt": "PRIVATE"}]
+        metric_values["transcript"] = "PRIVATE"
+        job["resource"]["created_at"] = "2026-12-03T10:42:01Z"
+        job["status"]["benchmarks"][0].update(started_at="2026-12-03T10:42:03Z", completed_at="PRIVATE")
+        observed = {}
+        brief = self.read(self.page(job), job, observation=observed)
+        self.assertEqual(len(brief["metrics"]), 1)
+        self.assertEqual(len(observed["metrics"]), 42)
+        self.assertEqual(observed["probes"][0], {"name": "Probe.M0", "rate": 0.5, "fails": 0, "total": 4})
+        self.assertEqual(observed["created_at"], job["resource"]["created_at"])
+        self.assertEqual(observed["members"][0]["started_at"], "2026-12-03T10:42:03Z")
+        self.assertNotIn("PRIVATE", json.dumps(observed))
+        self.assertEqual(observed["benchmark_index"], 0)
+
+    def test_explicit_direction_from_scored_result_and_conflicting_declaration(self):
+        job = self.job()
+        job["results"]["benchmarks"][0]["test"] = {
+            "primary_score": 0, "primary_score_metric": "rate", "lower_is_better": True, "threshold": .25, "pass": True}
+        result = self.read(self.page(job), job)
+        self.assertIs(result["selected_criterion"]["lower_is_better"], True)
+        job["benchmarks"][0]["primary_score"] = {"metric": "rate", "lower_is_better": False}
+        with self.assertRaisesRegex(reader.EvaluationReadError, reader.INVALID_METRICS):
+            self.read(self.page(job), job)
+
+    def test_binding_for_logs_requires_full_job_and_resets_on_provenance_change(self):
+        job = self.job()
+        job["status"] = {"state": "failed"}
+        observed = {}
+        with self.assertRaisesRegex(reader.EvaluationReadError, reader.FAILED):
+            self.read(self.page(job), job, observation=observed)
+        self.assertEqual(observed["state"], "failed")
+        job["status"]["state"] = "running"
+        wrong = copy.deepcopy(job)
+        wrong["custom"]["modelops_model_digest"] = "sha256:" + "b" * 64
+        with self.assertRaisesRegex(reader.EvaluationReadError, reader.PROVENANCE_ERROR):
+            self.read(self.page(job), job, wrong, observation=observed)
+        self.assertFalse(observed)
+        with patch.dict(os.environ, EVALHUB_READER_POLL_TIMEOUT_SECONDS="1"), \
+                self.assertRaisesRegex(reader.EvaluationReadError, reader.TIMEOUT):
+            self.read(self.page(job), job, observation=observed)
+        self.assertEqual(observed, {"evaluation_id": "run-123", "provider_id": "garak", "benchmark_index": 0, "state": "running"})
 
     def test_failed_per_benchmark_or_malformed_metrics_are_not_accepted(self):
         for field, value in (("id", "avid"), ("provider_id", "untrusted"), ("metrics", {"rate": "0"})):

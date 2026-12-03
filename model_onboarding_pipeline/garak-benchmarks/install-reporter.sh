@@ -10,7 +10,7 @@ if [[ "$#" == 1 && "$1" == --build ]]; then
   context="$(mktemp -d)"
   trap 'rm -rf "$context"' EXIT
   cp "$here/Dockerfile" "$here/../owasp-scan/benchmark_reports.py" \
-    "$here/evalhub_reader.py" "$here/normalize_evalhub_result.py" "$context/"
+    "$here/evalhub_reader.py" "$here/garak_logs.py" "$here/normalize_evalhub_result.py" "$context/"
   if ! oc -n "$ns" get bc "$stream" >/dev/null 2>&1; then
     oc -n "$ns" new-build --name="$stream" --strategy=docker --binary --to="$stream:v1"
   fi

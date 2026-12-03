@@ -47,6 +47,7 @@ def _base_form_defaults():
         "deploy-maas": "false",
         "run-garak-benchmarks": "false",
         "garak-benchmark-id": "",
+        "garak-fail-on-criteria": "false",
         "authorized-viewers": "",
         "access-role": "view",
         "promotion-namespace-0": "vllm-staging",
@@ -156,6 +157,7 @@ def _pipeline_params_from_form(form_data):
         "deploy-maas": "true" if form_data.get("deploy-maas") == "true" else "false",
         "run-garak-benchmarks": "true" if benchmarks_enabled else "false",
         "garak-benchmark-id": form_data["garak-benchmark-id"] if benchmarks_enabled else "",
+        "garak-fail-on-criteria": form_data.get("garak-fail-on-criteria", "false") if benchmarks_enabled else "false",
         "scan-s3-secret-name": form_data.get("scan-s3-secret-name", "scan-s3-credentials").strip() or "scan-s3-credentials",
         "result-s3-secret-name": form_data.get("result-s3-secret-name", "result-s3-credentials").strip() or "result-s3-credentials",
         "evalhub-token-secret-name": form_data.get("evalhub-secret-name", "evalhub-credentials").strip() or "evalhub-credentials",
@@ -220,6 +222,9 @@ def submit():
 
     form_data["garak-benchmark-id"] = ""
     if form_data["run-garak-benchmarks"] == "true":
+        policies = request.form.getlist("garak-fail-on-criteria")
+        if len(policies) > 1 or form_data["garak-fail-on-criteria"] not in {"true", "false"}:
+            field_errors.append(("garak-fail-on-criteria", "Choose a valid policy for failed EvalHub criteria."))
         # Older forms posted a plural field. A single value from either form is valid.
         current = request.form.getlist("garak-benchmark-id")
         legacy = request.form.getlist("garak-benchmark-ids")
@@ -231,7 +236,7 @@ def submit():
 
     legacy_fields = {"run-garak-owasp", "garak-owasp-profiles", "garak-owasp-profiles-present"}
     benchmark_fields = {"run-garak-benchmarks", "garak-benchmark-id", "garak-benchmark-id-present",
-                        "garak-benchmark-ids", "garak-benchmark-ids-present"}
+                        "garak-benchmark-ids", "garak-benchmark-ids-present", "garak-fail-on-criteria"}
     if legacy_fields.intersection(request.form):
         if benchmark_fields.intersection(request.form):
             field_errors.append(("garak-benchmark-id", "Use a single form version. Refresh the intake form and choose your benchmark again."))
@@ -248,7 +253,7 @@ def submit():
         error_fields = {field for field, _ in field_errors}
         errors = [message for _, message in field_errors]
         start_step = 0 if "model-id" in error_fields or "model-name" in error_fields else (
-            2 if error_fields.intersection({"garak-benchmark-id", "garak-owasp-profiles"}) else 3
+            2 if error_fields.intersection({"garak-benchmark-id", "garak-owasp-profiles", "garak-fail-on-criteria"}) else 3
         )
         return render_template(
             "intake/wizard.html",

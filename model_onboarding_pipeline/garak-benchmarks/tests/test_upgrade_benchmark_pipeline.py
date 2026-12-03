@@ -33,12 +33,14 @@ def sample():
              task("teardown-model", runAfter=["garak-owasp-scan", reporter]),
              task("publish-modelcar", runAfter=["teardown-model"]),
              task(gate, when=opt_in, runAfter=["publish-modelcar"],
-                  params=[binding("scan-state", f"$(tasks.{reporter}.results.scan-state)")]),
+                  params=[binding("scan-state", f"$(tasks.{reporter}.results.scan-state)"),
+                          binding(upgrade.FAIL_ON_CRITERIA, f"$(params.{upgrade.FAIL_ON_CRITERIA})")]),
              task(upgrade.HANDOFF, runAfter=["publish-modelcar", gate])]
     return {"metadata": {"resourceVersion": "321"}, "spec": {"tasks": nodes, "params": [
         {"name": "run-garak-benchmarks", "type": "string", "default": "false"},
         {"name": "garak-benchmark-ids", "type": "string", "default": ""},
-        {"name": "garak-benchmark-id", "type": "string", "default": ""}]}}
+        {"name": "garak-benchmark-id", "type": "string", "default": ""},
+        {"name": upgrade.FAIL_ON_CRITERIA, "type": "string", "default": "false"}]}}
 
 
 def node(doc, name):
@@ -47,7 +49,7 @@ def node(doc, name):
 
 def earlier_install():
     doc = sample()
-    doc["spec"]["params"].pop()
+    del doc["spec"]["params"][-2:]
     doc["spec"]["tasks"].remove(node(doc, upgrade.GATE))
     node(doc, upgrade.REPORTER)["params"].pop(2)
     node(doc, upgrade.REPORTER)["timeout"] = "15m0s"
@@ -81,7 +83,7 @@ class TestUpgrade(unittest.TestCase):
         node(live, upgrade.HANDOFF)["runAfter"].append("site-image-sign")
         live["spec"]["params"].append({"name": "site-region", "default": "a"})
         ops = upgrade.changes(live, desired)
-        self.assertEqual(len(ops), 5)
+        self.assertEqual(len(ops), 6)
         self.assertEqual(ops[0], {"op": "test", "path": "/metadata/resourceVersion", "value": "321"})
         updated = apply(live, ops)
         self.assertEqual(node(updated, upgrade.REPORTER)["timeout"], "31m0s")
@@ -105,6 +107,14 @@ class TestUpgrade(unittest.TestCase):
                 expected = "5h15m0s" if timeout in previous_defaults else timeout
                 self.assertEqual(node(updated, upgrade.REPORTER).get("timeout"), expected)
                 self.assertEqual(upgrade.changes(updated, desired), [])
+
+    def test_existing_gate_gains_policy_and_upgrades_idempotently(self):
+        desired, live = sample(), sample()
+        live["spec"]["params"].pop()
+        node(live, upgrade.GATE)["params"].pop()
+        updated = apply(live, upgrade.changes(live, desired))
+        self.assertEqual(updated, desired)
+        self.assertEqual(upgrade.changes(updated, desired), [])
 
     def test_conflicting_binding_or_gate_fails(self):
         desired, live = sample(), earlier_install()
@@ -134,7 +144,7 @@ class TestUpgrade(unittest.TestCase):
     def test_dry_run_precedes_optional_apply(self):
         ready_reporter = {"spec": {"params": [{"name": "benchmark-id"}, {"name": "benchmark-ids"}],
                                    "results": [{"name": "scan-state"}]}}
-        ready_gate = {"spec": {"params": [{"name": "scan-state"}]}}
+        ready_gate = {"spec": {"params": [{"name": "scan-state"}, {"name": upgrade.FAIL_ON_CRITERIA}]}}
         for persist in (False, True):
             with self.subTest(persist=persist), patch.object(upgrade, "resource", side_effect=[
                 sample(), earlier_install(), ready_reporter, ready_gate

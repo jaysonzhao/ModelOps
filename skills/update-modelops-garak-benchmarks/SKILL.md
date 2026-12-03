@@ -34,7 +34,7 @@ Set the reader Secret owner to the producer's exact EvalHub `resource.owner`. Th
 
 The default report-reader polling budget is 18,000 seconds (300 minutes). The `garak-benchmark-reports` Task has a 5h15m deadline for polling, startup, report generation and S3 publication. Automatic token renewal requests six hours and checks that the cluster grants at least the polling budget plus 20 minutes. Keep the overall PipelineRun deadline long enough for the preceding intake tasks and the report Task; the UI uses 8h and the sample PipelineRun uses 6h. This only extends report polling: the independent evaluation producer/provider still controls its own execution timeout.
 
-The S3 report preserves the selected result, provider, job ID, metrics, evaluation collection members, aggregate and member criteria, and failed criteria. `benchmark_failed`, `evidence_gaps`, and `evaluation_error` are report outcomes that block the intake gate; verified publication errors fail the Task. The manifest is uploaded last after the summary and HTML have been read back and checked.
+The report records selected and aggregate verdicts and retains the original failed criteria. The default gate allows a published `benchmark_failed` result to continue. Set the string parameter `garak-fail-on-criteria` to `true` to enforce criteria. Missing evidence, evaluation errors and publication failures stop the handoff. Open the manifest in the viewer to inspect benchmark details and locate private archived logs. Apply the updated reader Role in `vllm` for direct access to Kubernetes workload logs.
 
 ## Update and verify
 

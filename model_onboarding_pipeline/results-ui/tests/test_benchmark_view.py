@@ -53,6 +53,91 @@ class BenchmarkViewTests(unittest.TestCase):
     def get(self, filename="manifest.json", bucket=None):
         return self.api.get("/data", query_string={"bucket": bucket or self.bucket, "file": self.prefix + filename})
 
+    def detailed_publication(self, change=None):
+        self.publication(["quality"], reported=["quality"], change_summary=lambda s: s["rows"][0].update(source="evalhub"))
+        manifest_key = (self.bucket, self.prefix + "manifest.json")
+        manifest = json.loads(self.store.objects[manifest_key])
+        detail = {k: manifest[k] for k in ("intake_uid", "taskrun_uid", "model_digest")}
+        archive_key = self.prefix + "logs/abcdef-123/adapter/current.log.gz"
+        self.store.objects[self.bucket, archive_key] = b"private-container-log"
+        detail.update(schema=benchmark_view.DETAILS, benchmark_id="quality", evaluation={
+            "evaluation_id": "job/234", "provider_id": "garak-kfp", "state": "completed", "benchmark_index": 0,
+            "created_at": "2026-12-03T14:23:06Z", "members": [{"provider_id": "garak-kfp", "benchmark_id": "quality",
+            "benchmark_index": 0, "state": "completed", "phase": "completed"}],
+            "metrics": [{"name": f"metric-{i}", "value": i} for i in range(40)],
+            "probes": [{"name": "fixture.one", "fails": 0, "total": 75, "rate": 0}, {"name": "fixture.two", "rate": 0.1}],
+            "private": "hidden-evaluation-field"},
+            logs={"status": "partial", "streams": [{"key": archive_key, "pod": "job-123", "container": "adapter",
+            "instance": "current", "bytes": 26, "sourceBytes": 709, "sha256": "a" * 64}],
+            "issues": [{"reason": "unknown-private-text", "pod": "job-123"}]})
+        if change:
+            change(detail)
+        raw = json.dumps(detail).encode()
+        detail_key = self.prefix + "details.json"
+        self.store.objects[self.bucket, detail_key] = raw
+        manifest["details"] = {"key": detail_key, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        self.store.objects[manifest_key] = json.dumps(manifest).encode()
+        return detail_key, archive_key
+
+    def test_details_display_structured_measurements_and_private_object_locations(self):
+        detail_key, archive_key = self.detailed_publication()
+        with patch.object(self.store, "get_object", wraps=self.store.get_object) as reads:
+            response = self.get()
+            payload = response.json["benchmarkDetails"]
+            self.assertIn(detail_key, [call.kwargs["Key"] for call in reads.call_args_list])
+            self.assertNotIn(archive_key, [call.kwargs["Key"] for call in reads.call_args_list])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload["evaluation"]["metrics"][-1], {"name": "metric-39", "value": 39})
+        self.assertEqual(payload["evaluation"]["probes"][1], {"name": "fixture.two", "rate": 0.1})
+        self.assertEqual(payload["evaluation"]["members"][0]["state"], "completed")
+        self.assertEqual(payload["logs"]["streams"][0]["uri"], f"s3://{self.bucket}/{archive_key}")
+        for hidden in ("unknown-private-text", "private-container-log", "hidden-evaluation-field"):
+            self.assertNotIn(hidden, response.get_data(as_text=True))
+
+    def test_private_log_and_details_paths_never_enter_the_generic_file_reader(self):
+        detail_key, archive_key = self.detailed_publication()
+        masquerade = self.prefix + "logs/misnamed.json"
+        self.store.objects[self.bucket, masquerade] = b'{"private":"provider-log-content"}'
+        with patch.object(self.store, "get_object", wraps=self.store.get_object) as reads:
+            for key in (archive_key, detail_key, masquerade):
+                for bucket in (self.bucket, viewer.S3_BUCKET_NAME, "other"):
+                    result = self.api.get("/data", query_string={"file": key, "bucket": bucket})
+                    self.assertEqual(result.status_code, 404)
+            reads.assert_not_called()
+            files = self.api.get("/api/files").json["files"]
+            self.assertEqual([f["key"] for f in files], [self.prefix + "manifest.json"])
+            self.assertNotIn(archive_key, [c.kwargs["Key"] for c in reads.call_args_list])
+            self.assertNotIn(detail_key, [c.kwargs["Key"] for c in reads.call_args_list])
+        self.publication(["quality"])
+        self.assertIsNone(self.get().json["benchmarkDetails"])
+
+    def test_details_binding_sizes_scope_metrics_and_archive_integrity(self):
+        for change in [
+            lambda d: d.update(benchmark_id="cwe"), lambda d: d.update(model_digest="sha256:"+"0"*64),
+            lambda d: d["evaluation"].update(evaluation_id="another-job"),
+            lambda d: d["evaluation"].update(state="arbitrary free text"),
+            lambda d: d["evaluation"].update(probes=[{"name": "unknown", "fails": 3, "total": 1}]),
+            lambda d: d["evaluation"].update(metrics=[{"name": "untrusted", "value": "private text"}]),
+            lambda d: d["logs"]["streams"][0].update(key="other/namespace/private"),
+            lambda d: d["logs"]["streams"][0].update(instance="previous"),
+            lambda d: d["logs"]["streams"][0].update(sha256="<script>"),
+            lambda d: d["logs"].update(status="complete"),
+            lambda d: d["logs"]["issues"][0].update(pod="<secret>"),
+            lambda d: d["evaluation"]["members"][0].update(phase="<secret>"),
+        ]:
+            self.detailed_publication(change)
+            self.assertEqual(self.get().status_code, 400)
+        detail_key, _ = self.detailed_publication()
+        self.store.objects[self.bucket, detail_key] += b" "
+        self.assertEqual(self.get().status_code, 400)
+        manifest_key = (self.bucket, self.prefix + "manifest.json")
+        manifest = json.loads(self.store.objects[manifest_key])
+        manifest["details"]["key"] = "cross-run/private.json"
+        self.store.objects[manifest_key] = json.dumps(manifest).encode()
+        with patch.object(self.store, "get_object", wraps=self.store.get_object) as reads:
+            self.assertEqual(self.get().status_code, 400)
+            self.assertNotIn("cross-run/private.json", [c.kwargs["Key"] for c in reads.call_args_list])
+
     def test_nine_benchmark_choices_and_historical_subsets(self):
         count = 0
         for size in range(1, len(benchmark_view.BENCHMARKS) + 1):

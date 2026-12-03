@@ -180,10 +180,13 @@ def verified_measurements(job, selected, metric_names, live):
                 measurements["benchmark_verdict"] = verdict
                 criterion["metric"] = primary
                 declared = config.get("primary_score") or {}
-                if "lower_is_better" in declared:
-                    direction = declared["lower_is_better"]
-                    require(type(direction) is bool, "Invalid EvalHub primary_score.lower_is_better.")
-                    criterion["lower_is_better"] = direction
+                # EvalHub may record the resolved catalog direction only on the scored result.
+                directions = [source["lower_is_better"] for source in (declared, row["test"])
+                              if "lower_is_better" in source and source["lower_is_better"] is not None]
+                if directions:
+                    require(all(type(value) is bool and value == directions[0] for value in directions),
+                            "Invalid or conflicting EvalHub lower_is_better values.")
+                    criterion["lower_is_better"] = directions[0]
                 measurements["selected_criterion"] = criterion
         elif key[0] in LIVE_PROVIDERS:
             companions.append({**identity, "metrics": available_metrics(primary, row, prefer_primary=True)})

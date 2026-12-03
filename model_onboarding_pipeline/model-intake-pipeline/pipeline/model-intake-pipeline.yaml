@@ -211,6 +211,10 @@ spec:
     type: string
     default: 'false'
     description: Collect the completed Garak evaluation for the single selected benchmark.
+  - name: garak-fail-on-criteria
+    type: string
+    default: 'false'
+    description: Set true to block handoff on failed EvalHub criteria. Missing or unverifiable evidence always blocks handoff.
   - name: garak-benchmark-id
     type: string
     default: ''
@@ -850,6 +854,8 @@ spec:
     params:
     - name: scan-state
       value: $(tasks.garak-benchmark-reports.results.scan-state)
+    - name: garak-fail-on-criteria
+      value: $(params.garak-fail-on-criteria)
   - name: create-promotion-handoff
     taskRef:
       kind: Task

@@ -132,6 +132,15 @@ for resource in evaluations providers; do
     done
 done
 
+# Exercise the exact, namespace-local Kubernetes rights used to archive provider pod logs.
+for pair in "list jobs.batch" "list pods" "get pods --subresource=log"; do
+    read -r -a check_args <<< "$pair"
+    oc --request-timeout=15s --kubeconfig="$work/reader.kubeconfig" auth can-i "${check_args[@]}" -n "$namespace" --quiet || {
+        echo "The reader lacks $pair in $namespace. Inspect the reader Role and RoleBinding." >&2
+        exit 1
+    }
+done
+
 # Client-side apply would persist a copy of credential data in an annotation.
 # Create or merge the reader keys; other Secret keys are left in place.
 secret_args=("--from-literal=url=https://evalhub.vllm.svc:8443" "--from-literal=tenant=$namespace"

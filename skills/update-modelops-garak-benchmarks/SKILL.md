@@ -62,6 +62,8 @@ The S3 report preserves the selected result, provider, job ID, metrics, evaluati
 
 5. For a live test, enable reporting and select exactly one ID. Capture the root PipelineRun UID and `prepare-modelcar` digest. Start the independent EvalHub producer early enough for the report Task to discover it. Verify the job owner, tenant, tag, ID, provider, UID, digest, and numeric results; then verify the TaskRun's S3 manifest URI and load that manifest through the deployed viewer. Keep measured results distinct from pass/fail criteria.
 
+The producer controls the evaluation's execution limit; the report Task only retrieves results. For evaluations that may run for hours, set the provider's `timeout_seconds` and the producer Job's wait deadline to at least the expected runtime (18,000 seconds for the five-hour reporting window). If the Job uses a projected service-account token, reread the mounted token file for each API request so kubelet rotation remains effective during long waits.
+
 For a bounded real `quick` probe, select `quick` and set the producer's Garak `probes` parameter to an installed probe such as `lmrc.Profanity`, with one generation and parallel attempt. The report Task only imports the result; it never runs that probe itself.
 
 ## Intake-only tests

@@ -8,9 +8,8 @@ namespace=vllm
 client_namespace=modelops-evalhub-clients
 account=modelops-garak-evalhub-reader
 ca_configmap=modelops-garak-evalhub-service-ca
-poll_timeout=${POLL_TIMEOUT_SECONDS:-1800}
+poll_timeout=${POLL_TIMEOUT_SECONDS:-18000}
 : "${EVALUATION_OWNER:?Set EVALUATION_OWNER to the EvalHub job resource.owner of the evaluation producer.}"
-: "${TOKEN_DURATION:=2h}"
 : "${READER_AUTO_REFRESH:=true}"
 case "$READER_AUTO_REFRESH" in
     true) ttl_margin=1200 ;;
@@ -29,8 +28,8 @@ import sys
 owner, seconds, discovery = sys.argv[1:]
 if not re.fullmatch(r'[!-~]+', owner):
     sys.exit('EVALUATION_OWNER must contain visible ASCII characters without spaces.')
-if not re.fullmatch(r'[1-9][0-9]{0,3}', seconds) or not 1 <= int(seconds) <= 3600:
-    sys.exit('POLL_TIMEOUT_SECONDS must be an integer in 1..3600.')
+if not re.fullmatch(r'[1-9][0-9]{0,4}', seconds) or not 1 <= int(seconds) <= 18000:
+    sys.exit('POLL_TIMEOUT_SECONDS must be an integer in 1..18000.')
 if discovery and (not re.fullmatch(r'[0-9]{1,3}', discovery) or int(discovery) > 300):
     sys.exit('DISCOVERY_TIMEOUT_SECONDS must be an integer in 0..300.')
 print(min(int(seconds), int(discovery) if discovery else 90))
@@ -62,7 +61,10 @@ import sys
 ssl.create_default_context(cafile=sys.argv[1])
 PY
 
-oc -n "$client_namespace" create token "$account" --duration="$TOKEN_DURATION" > "$work/issued"
+# Keep the two-hour request for short polls and allow time for renewal on longer polls.
+token_seconds=$((poll_timeout + 3600))
+if (( token_seconds < 7200 )); then token_seconds=7200; fi
+oc -n "$client_namespace" create token "$account" --duration="${TOKEN_DURATION:-${token_seconds}s}" > "$work/issued"
 python3 - "$work" "$client_namespace" "$account" "$poll_timeout" "$ttl_margin" <<'PY'
 import base64
 import datetime

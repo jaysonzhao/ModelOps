@@ -783,7 +783,7 @@ spec:
       - 'true'
     taskRef:
       name: garak-benchmark-reports
-    timeout: 70m0s
+    timeout: 5h15m0s
     params:
     - name: intake-uid
       value: $(context.pipelineRun.uid)

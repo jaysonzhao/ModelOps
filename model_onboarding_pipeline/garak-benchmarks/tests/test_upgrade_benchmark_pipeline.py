@@ -29,7 +29,7 @@ def sample():
              task("garak-owasp-scan", when=[
                  {"input": "$(params.run-garak-owasp)", "operator": "in", "values": ["true"]},
                  {"input": "$(params.run-garak-benchmarks)", "operator": "notin", "values": ["true"]}]),
-             task(reporter, when=copy.deepcopy(opt_in), runAfter=["openshift-qa-eval"], params=params, timeout="70m0s"),
+             task(reporter, when=copy.deepcopy(opt_in), runAfter=["openshift-qa-eval"], params=params, timeout="5h15m0s"),
              task("teardown-model", runAfter=["garak-owasp-scan", reporter]),
              task("publish-modelcar", runAfter=["teardown-model"]),
              task(gate, when=opt_in, runAfter=["publish-modelcar"],
@@ -92,8 +92,9 @@ class TestUpgrade(unittest.TestCase):
         with self.assertRaises(AssertionError):
             apply(live, ops)
 
-    def test_only_the_original_timeout_is_migrated(self):
-        for timeout in ("15m", "15m0s", "70m0s", None, "40m"):
+    def test_only_previous_timeout_defaults_are_migrated(self):
+        previous_defaults = ("15m", "15m0s", "70m", "70m0s", "1h10m", "1h10m0s")
+        for timeout in (*previous_defaults, "5h15m0s", None, "40m", "6h0m0s"):
             with self.subTest(timeout=timeout):
                 desired, live = sample(), earlier_install()
                 if timeout is None:
@@ -101,7 +102,7 @@ class TestUpgrade(unittest.TestCase):
                 else:
                     node(live, upgrade.REPORTER)["timeout"] = timeout
                 updated = apply(live, upgrade.changes(live, desired))
-                expected = "70m0s" if timeout in ("15m", "15m0s") else timeout
+                expected = "5h15m0s" if timeout in previous_defaults else timeout
                 self.assertEqual(node(updated, upgrade.REPORTER).get("timeout"), expected)
                 self.assertEqual(upgrade.changes(updated, desired), [])
 

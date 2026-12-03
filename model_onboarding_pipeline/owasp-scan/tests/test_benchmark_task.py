@@ -40,7 +40,7 @@ class BenchmarkReportWiringTests(unittest.TestCase):
         node = self.nodes["garak-benchmark-reports"]
         self.assertEqual(node["taskRef"]["name"], "garak-benchmark-reports")
         self.assertEqual(node["runAfter"], ["openshift-qa-eval"])
-        self.assertEqual(node["timeout"], "70m0s")
+        self.assertEqual(node["timeout"], "5h15m0s")
         self.assertIn("garak-benchmark-reports", self.nodes["teardown-model"]["runAfter"])
         params = {p["name"]: p["value"] for p in node["params"]}
         self.assertEqual(set(params), {p["name"] for p in self.task["params"]})

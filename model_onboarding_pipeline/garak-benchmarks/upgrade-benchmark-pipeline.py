@@ -58,7 +58,9 @@ def changes(live, desired):
         require(REPORTER in tasks["teardown-model"][1]["runAfter"], "Sandbox teardown must wait for the reporter.")
         for name in ("run-garak-benchmarks", "garak-benchmark-ids"):
             require(name in params and params[name][1].get("type") == "string", f"Missing declared string parameter {name}.")
-        if task.get("timeout") in ("15m", "15m0s") and new_task.get("timeout") != task["timeout"]:
+        # Tekton may return the former 70m0s default in canonical Go duration form.
+        previous_defaults = ("15m", "15m0s", "70m", "70m0s", "1h10m", "1h10m0s")
+        if task.get("timeout") in previous_defaults and new_task.get("timeout") != task["timeout"]:
             ops.append({"op": "replace", "path": f"/spec/tasks/{idx}/timeout", "value": new_task["timeout"]})
         current = indexed(task["params"])
         for binding in new_task["params"]:

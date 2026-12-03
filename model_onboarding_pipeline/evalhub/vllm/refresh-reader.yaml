@@ -140,13 +140,13 @@ spec:
                   def refresh():
                       secret = request('GET', secret_path)
                       poll = base64.b64decode(secret['data']['pollTimeoutSeconds'], validate=True).decode('ascii')
-                      if not re.fullmatch(r'[1-9][0-9]{0,3}', poll) or int(poll) > 3600:
+                      if not re.fullmatch(r'[1-9][0-9]{0,4}', poll) or int(poll) > 18000:
                           sys.exit('Invalid pollTimeoutSeconds on the reader Secret.')
                       ca = request('GET', '/api/v1/namespaces/vllm/configmaps/modelops-garak-evalhub-service-ca')['data']['service-ca.crt']
                       ssl.create_default_context(cadata=ca)
                       path = '/api/v1/namespaces/modelops-evalhub-clients/serviceaccounts/' + reader + '/token'
                       issued = request('POST', path, {'apiVersion': 'authentication.k8s.io/v1', 'kind': 'TokenRequest',
-                                                      'spec': {'expirationSeconds': 7200}})['status']
+                                                      'spec': {'expirationSeconds': max(7200, int(poll) + 3600)}})['status']
                       expiry = datetime.datetime.fromisoformat(issued['expirationTimestamp'].replace('Z', '+00:00'))
                       if not issued['token'] or expiry.timestamp() - time.time() < int(poll) + 1200:
                           sys.exit('Issued token lifetime is shorter than the poll window plus 20 minutes. Check the cluster token cap or reduce POLL_TIMEOUT_SECONDS.')

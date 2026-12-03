@@ -32,12 +32,14 @@ The production report Task **retrieves an existing EvalHub job or trusted staged
 
 Set the reader Secret owner to the producer's exact EvalHub `resource.owner`. The report reader can wait up to the configured discovery interval for a new matching registration, then wait for a found job to finish within the total polling budget. If no job matches, the Task checks the optional staged S3 input and publishes a diagnostic report. A late job after lookup cannot repair an earlier report.
 
+The default report-reader polling budget is 18,000 seconds (300 minutes). The `garak-benchmark-reports` Task has a 5h15m deadline for polling, startup, report generation and S3 publication. Automatic token renewal requests six hours and checks that the cluster grants at least the polling budget plus 20 minutes. Keep the overall PipelineRun deadline long enough for the preceding intake tasks and the report Task; the UI uses 8h and the sample PipelineRun uses 6h. This only extends report polling: the independent evaluation producer/provider still controls its own execution timeout.
+
 The S3 report preserves the selected result, provider, job ID, metrics, evaluation collection members, aggregate and member criteria, and failed criteria. `benchmark_failed`, `evidence_gaps`, and `evaluation_error` are report outcomes that block the intake gate; verified publication errors fail the Task. The manifest is uploaded last after the summary and HTML have been read back and checked.
 
 ## Update and verify
 
 1. Inspect the UI selector, review screen, Pipeline parameter, Task parameter, report schema, and viewer. Confirm all nine IDs are allowlisted and the checkbox defaults off. Verify the live provider catalog rather than assuming an ID is advertised.
-2. Configure the reader for the real evaluation producer. `EVALUATION_OWNER` must equal the actual `resource.owner`. `DISCOVERY_TIMEOUT_SECONDS=90` allows a producer to register after intake starts; choose a total polling timeout long enough for the profile.
+2. Configure the reader for the real evaluation producer. `EVALUATION_OWNER` must equal the actual `resource.owner`. `DISCOVERY_TIMEOUT_SECONDS=90` allows a producer to register after intake starts; the default `POLL_TIMEOUT_SECONDS=18000` allows five hours for a matching job to finish.
 3. Run the component suites and publication round trip from the repository root:
 
    ```bash
@@ -51,7 +53,7 @@ The S3 report preserves the selected result, provider, job ID, metrics, evaluati
 
    ```bash
    bash skills/update-modelops-garak-benchmarks/scripts/rollout.sh vllm "$PWD"
-   EVALUATION_OWNER='system:serviceaccount:PROJECT:ACCOUNT' DISCOVERY_TIMEOUT_SECONDS=90 \
+   EVALUATION_OWNER='system:serviceaccount:PROJECT:ACCOUNT' DISCOVERY_TIMEOUT_SECONDS=90 POLL_TIMEOUT_SECONDS=18000 \
      bash model_onboarding_pipeline/evalhub/vllm/configure-reader.sh
    bash model_onboarding_pipeline/evalhub/vllm/verify-reader.sh
    ```

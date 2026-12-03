@@ -26,7 +26,7 @@ Install the namespace-owned optional Secret `modelops-garak-evalhub-reader` in t
 | `owner` | Exact trusted evaluation producer identity recorded in `resource.owner` |
 | `token` | Reader bearer token authorized for that tenant's job API |
 | `ca.crt` | Optional PEM CA certificate for an internal service or private Route |
-| `pollTimeoutSeconds` | Total time budget for looking up a job and waiting for completion. Integer from 1 to 3600 seconds, default 1800. |
+| `pollTimeoutSeconds` | Total time budget for looking up a job and waiting for completion. Accepts 1–18,000 seconds and defaults to 18,000 (300 minutes). |
 | `discoveryTimeoutSeconds` | Optional wait for a newly registered matching job. Accepts 0–300 seconds within the total poll budget. A missing key means one immediate lookup. |
 
 Provision the Secret using a protected directory containing only the configured keys, one raw value per file. The bucket writer and EvalHub reader have separate credentials.
@@ -48,7 +48,7 @@ The independent producer must verify the deployed ModelCar and bind its job to t
 }
 ```
 
-The reporter checks an already running matching job until completion or the configured deadline. The root task allows 70 minutes by default. A custom Task or PipelineRun timeout can shorten that interval. Register the job within the configured discovery window. Fresh reader configuration allows up to 90 seconds by default. Existing Secrets without the discovery key make one initial lookup. Zero matches or an unconfigured reader allows fallback to the pre-existing protected S3 evidence source. Authentication failures, duplicate candidates, failed jobs and binding errors produce an evaluation error. They cannot be masked by an older staged result. [EvalHub job API](https://eval-hub.github.io/eval-hub/) · [EvalHub result semantics](https://eval-hub.github.io/guides/results-and-scoring/)
+The reporter checks an already running matching job until completion or the configured deadline. The root reporting task allows 5 hours 15 minutes, including up to 5 hours of polling and 15 minutes for startup, report creation and S3 upload. A custom Task or PipelineRun timeout can shorten that interval. Register the job within the configured discovery window. Fresh reader configuration allows up to 90 seconds by default. Existing Secrets without the discovery key make one initial lookup. Zero matches or an unconfigured reader allows fallback to the pre-existing protected S3 evidence source. Authentication failures, duplicate candidates, failed jobs and binding errors produce an evaluation error. They cannot be masked by an older staged result. [EvalHub job API](https://eval-hub.github.io/eval-hub/) · [EvalHub result semantics](https://eval-hub.github.io/guides/results-and-scoring/)
 
 ## Read a collection result
 
@@ -104,7 +104,7 @@ oc -n "$PIPELINE_NS" create secret generic modelops-garak-benchmark-source \
   --from-file="$SOURCE_KEYS_DIR"
 ```
 
-The install script builds the reporter image and installs both reporting and promotion verification Tasks in the selected project. Use `python3 model_onboarding_pipeline/garak-benchmarks/upgrade-benchmark-pipeline.py "$PIPELINE_NS" --apply` to update the root Pipeline with its existing site settings and deploy the updated intake and viewer using the deployment procedure in the bundle. For an existing prebuilt reporter image, set `GARAK_BENCHMARK_REPORTER_IMAGE` to its digest-pinned pullspec and run the installer without `--build`.
+The install script builds the reporter image and installs both reporting and promotion verification Tasks in the selected project. Use `python3 model_onboarding_pipeline/garak-benchmarks/upgrade-benchmark-pipeline.py "$PIPELINE_NS" --apply` to update the root Pipeline with its existing site settings and deploy the updated intake and viewer using the deployment procedure in the bundle. The upgrade moves the previous 15-minute and 70-minute defaults to 5 hours 15 minutes and preserves other site-specific timeouts. Check the live reporter and overall PipelineRun deadlines when upgrading a customized site. For an existing prebuilt reporter image, set `GARAK_BENCHMARK_REPORTER_IMAGE` to its digest-pinned pullspec and run the installer without `--build`.
 
 ```bash
 PIPELINE_NS="$PIPELINE_NS" bash model_onboarding_pipeline/garak-benchmarks/install-reporter.sh --build

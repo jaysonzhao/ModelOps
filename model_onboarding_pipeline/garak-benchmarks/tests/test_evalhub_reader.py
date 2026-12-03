@@ -41,11 +41,11 @@ class ReadExistingEvaluationTest(unittest.TestCase):
             self.pages.append((url, headers))
             data = json.dumps(next(iterator)).encode()
             return data, reader.parse_document(data)
-        clock = [0.0]
+        self.elapsed = 0.0
         def sleep(seconds):
-            clock[0] += seconds
+            self.elapsed += seconds
         with patch.object(reader, "get_document", side_effect=fake), patch.object(reader.time, "sleep", side_effect=sleep), \
-                patch.object(reader.time, "monotonic", side_effect=lambda: clock[0]):
+                patch.object(reader.time, "monotonic", side_effect=lambda: self.elapsed):
             return reader.read_completed_benchmark(self.uid, self.digest, benchmark or self.benchmark)
 
     def test_request_and_completed_numeric_metrics(self):
@@ -243,6 +243,23 @@ class ReadExistingEvaluationTest(unittest.TestCase):
             with self.assertRaisesRegex(reader.EvaluationReadError, reader.FAILED):
                 self.read(self.page(pending), pending)
 
+    def test_five_hour_polling_deadline(self):
+        done = self.job(benchmark="quality")
+        pending = copy.deepcopy(done)
+        pending["status"] = {"state": "running"}
+        del pending["results"]
+        page = self.page(pending)
+        polling_budget = 300 * 60
+        total_polls = polling_budget // reader.POLL_SECONDS
+
+        result = self.read(page, *([pending] * (total_polls - 1)), done, benchmark="quality")
+        self.assertEqual(result["evaluation_id"], "run-123")
+        self.assertEqual(self.elapsed, polling_budget - reader.POLL_SECONDS)
+
+        with self.assertRaisesRegex(reader.EvaluationReadError, reader.TIMEOUT):
+            self.read(page, *([pending] * total_polls), benchmark="quality")
+        self.assertEqual(self.elapsed, polling_budget)
+
     def test_failed_per_benchmark_or_malformed_metrics_are_not_accepted(self):
         for field, value in (("id", "avid"), ("provider_id", "untrusted"), ("metrics", {"rate": "0"})):
             job = self.job()
@@ -264,7 +281,11 @@ class ReadExistingEvaluationTest(unittest.TestCase):
                        "https://e#x", "https://host:65536", "https://e\\x", "https://e/\n"):
             with patch.dict(os.environ, EVALHUB_READER_URL=origin), self.assertRaisesRegex(reader.EvaluationReadError, reader.CONFIG_ERROR):
                 self.read()
-        for timeout in ("0", "3601", "10.5", "-1", "later"):
+        self.assertEqual(reader.configured_reader()[-2], 18000)
+        for timeout in ("1", "1800", "3600", "3601", "18000"):
+            with self.subTest(timeout=timeout), patch.dict(os.environ, EVALHUB_READER_POLL_TIMEOUT_SECONDS=timeout):
+                self.assertEqual(reader.configured_reader()[-2], int(timeout))
+        for timeout in ("0", "18001", "360000", "10.5", "-1", "later"):
             with patch.dict(os.environ, EVALHUB_READER_POLL_TIMEOUT_SECONDS=timeout), self.assertRaisesRegex(reader.EvaluationReadError, reader.CONFIG_ERROR):
                 self.read()
         self.assertIsNone(reader.NoRedirect().redirect_request(None, None, 307, "", {}, "https://another.example"))

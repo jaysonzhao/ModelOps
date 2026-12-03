@@ -53,8 +53,8 @@ def configured_reader():
         return None
     check(all((url, token, tenant, owner)), CONFIG_ERROR)
     check(all(c.isascii() and 33 <= ord(c) <= 126 for c in url + token + tenant + owner), CONFIG_ERROR)
-    timeout = timeout or "1800"
-    check(re.fullmatch(r"[0-9]{1,4}", timeout) and 1 <= int(timeout) <= 3600, CONFIG_ERROR)
+    timeout = timeout or "18000"
+    check(re.fullmatch(r"[0-9]{1,5}", timeout) and 1 <= int(timeout) <= 18000, CONFIG_ERROR)
     discovery = os.environ.get("EVALHUB_READER_DISCOVERY_TIMEOUT_SECONDS") or "0"
     check(re.fullmatch(r"[0-9]{1,3}", discovery) and int(discovery) <= 300, CONFIG_ERROR)
     try:

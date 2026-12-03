@@ -9,6 +9,7 @@ import sys
 
 ROOT = "model-intake-pipeline"
 REPORTER = "garak-benchmark-reports"
+SUBMITTER = "submit-garak-benchmark"
 GATE = "verify-garak-benchmark-result"
 HANDOFF = "create-promotion-handoff"
 SELECTION = "garak-benchmark-id"
@@ -36,9 +37,36 @@ def check_gate_conditions(live, target):
     ref = live.get("taskRef", {})
     require(ref.get("name") == target["taskRef"]["name"] and ref.get("kind", "Task") == "Task"
             and not ref.get("resolver"), f"Unexpected Task reference for {live['name']}.")
-    require(live.get("when") == target.get("when") and live.get("onError", "stopAndFail") == "stopAndFail",
+    require(live.get("when") == target.get("when")
+            and live.get("onError", "stopAndFail") == target.get("onError", "stopAndFail"),
             f"Unexpected activation or failure handling for {live['name']}.")
     require(set(target["runAfter"]) <= set(live.get("runAfter", [])), f"Unexpected ordering for {live['name']}.")
+
+
+def add_dependency(ops, index, task, dependency):
+    dependencies = task.get("runAfter", [])
+    if dependency in dependencies:
+        return
+    if "runAfter" in task:
+        ops.append({"op": "add", "path": f"/spec/tasks/{index}/runAfter/-", "value": dependency})
+    else:
+        ops.append({"op": "add", "path": f"/spec/tasks/{index}/runAfter", "value": [dependency]})
+
+
+def check_task_activation(live, target):
+    ref = live.get("taskRef", {})
+    require(ref.get("name") == target["taskRef"]["name"] and ref.get("kind", "Task") == "Task"
+            and not ref.get("resolver"), f"Unexpected Task reference for {live['name']}.")
+    require(live.get("when") == target.get("when")
+            and live.get("onError", "stopAndFail") == target.get("onError", "stopAndFail"),
+            f"Unexpected activation or failure handling for {live['name']}.")
+
+
+def check_task_identity(live, target):
+    check_task_activation(live, target)
+    current = {p["name"]: p.get("value") for p in live.get("params", [])}
+    expected = {p["name"]: p.get("value") for p in target.get("params", [])}
+    require(current == expected, f"Unexpected parameter wiring for {live['name']}.")
 
 
 def changes(live, desired):
@@ -54,7 +82,8 @@ def changes(live, desired):
     else:
         idx, task = tasks[REPORTER]
         new_task = target[REPORTER][1]
-        check_gate_conditions(task, new_task)
+        check_task_activation(task, new_task)
+        add_dependency(ops, idx, task, SUBMITTER)
         require(REPORTER in tasks["teardown-model"][1]["runAfter"], "Sandbox teardown must wait for the reporter.")
         for name in ("run-garak-benchmarks", "garak-benchmark-ids"):
             require(name in params and params[name][1].get("type") == "string", f"Missing declared string parameter {name}.")
@@ -70,6 +99,16 @@ def changes(live, desired):
             else:
                 require(key == "benchmark-id", f"Missing original reporter binding {key}.")
                 ops.append({"op": "add", "path": f"/spec/tasks/{idx}/params/-", "value": binding})
+
+    submitter_target = target[SUBMITTER][1]
+    if SUBMITTER not in tasks:
+        ops.append({"op": "add", "path": "/spec/tasks/-", "value": submitter_target})
+    else:
+        submitter_idx, submitter = tasks[SUBMITTER]
+        check_task_identity(submitter, submitter_target)
+        require(set(submitter_target.get("runAfter", [])) == {"openshift-qa-eval"},
+                "Unexpected source dependency for the producer Task.")
+        add_dependency(ops, submitter_idx, submitter, "openshift-qa-eval")
     for name in (SELECTION, FAIL_ON_CRITERIA):
         desired_param = proposed_params[name][1]
         if name not in params:
@@ -118,6 +157,11 @@ def install(namespace, apply):
     gate = resource(oc, "get", "task.tekton.dev", GATE)["spec"]
     require({"scan-state", FAIL_ON_CRITERIA} <= indexed(gate.get("params", [])).keys(),
             "Install the updated benchmark gate Task first.")
+    submitter = resource(oc, "get", "task.tekton.dev", SUBMITTER)
+    require({"intake-uid", "model-digest", "benchmark-id", "benchmark-ids", "model-name",
+             "target-namespace", "target"} <= indexed(submitter.get("spec", {}).get("params", [])).keys()
+            and "evalhub-job-id" in indexed(submitter.get("spec", {}).get("results", [])),
+            "Install the separate EvalHub producer Task first.")
     ops = changes(live, desired)
     if not ops:
         print("Single-benchmark pipeline wiring is already installed.")

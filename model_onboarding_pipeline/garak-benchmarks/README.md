@@ -1,8 +1,16 @@
 # Publish one Garak benchmark result per intake
 
-The default-off intake accepts exactly one of `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe` or `quick`. The root Pipeline uses the same lookup and gate for each choice. A trusted evaluation owner runs the job independently. This Task reads existing job status and measurements, writes the report to S3, and exposes the result to the promotion gate. It issues no requests to the target model and does not submit, cancel or rerun EvalHub jobs. The historical OWASP risk scanner remains separate from this selection.
+The default-off intake accepts exactly one of `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe` or `quick`. When enabled, the Pipeline runs a separate `submit-garak-benchmark` Task after the model's readiness checks. That producer submits one EvalHub job tagged with the root PipelineRun UID and records the prepared ModelCar digest in the job's `custom` metadata. The following `garak-benchmark-reports` Task is lookup-only: it waits for that exact owner, tag, benchmark and digest, then publishes its measured report to S3. The historical OWASP risk scanner remains separate from this selection.
 
-The reference uses one benchmark ID, persists evidence, then evaluates the gate. Its example runs `quick` and uses an attack-success-rate threshold. This patch keeps the registered Garak profiles and requires a completed, attributable measurement. Interpret the original named metric on its own scale. [Reference pipeline](https://github.com/molasun/ai_model_governance_flow/blob/dd33dffdc6b080a2d953f28d091140efdabcf4e3/pipeline/70-garak-security/README.md#L130-L164)
+The producer runs as `system:serviceaccount:vllm:pipeline`; this account needs permission to create EvalHub evaluations in the `vllm` tenant. The report-reader Secret remains a separate read-only identity. Configure its expected `owner` to the producer identity before enabling the intake:
+
+```bash
+EVALUATION_OWNER=system:serviceaccount:vllm:pipeline \\
+  bash model_onboarding_pipeline/evalhub/vllm/configure-reader.sh
+bash model_onboarding_pipeline/evalhub/vllm/verify-reader.sh
+```
+
+The reference uses one benchmark ID, persists evidence, then evaluates the gate. `quick` uses the installed provider's bounded `lmrc.Profanity` profile with one generation and one parallel attempt, and has a 900-second provider timeout. The Task submits the job; the report Task records its measured values and original criteria. Interpret each metric on its own scale. [Reference pipeline](https://github.com/molasun/ai_model_governance_flow/blob/dd33dffdc6b080a2d953f28d091140efdabcf4e3/pipeline/70-garak-security/README.md#L130-L164)
 
 ## Select one ID
 
@@ -36,7 +44,7 @@ oc -n "$PIPELINE_NS" create secret generic modelops-garak-evalhub-reader \
   --from-file="$PROTECTED_EVALHUB_READER_DIRECTORY"
 ```
 
-The independent producer must verify the deployed ModelCar and bind its job to this root PipelineRun. The reporter searches by the single tag `modelops-<intake_uid>-<benchmark_id>` and the configured owner, then verifies the original job detail, including its tenant, owner, selected benchmark ID and provider. The job's top-level `custom` map must contain the root UID and full prepared digest. These fields are part of the EvalHub evaluation configuration. They are not Kubernetes labels. The following example illustrates the fields for a Quality evaluation. Use the actual UID and immutable digest from the corresponding deployment.
+The separate intake producer uses the same bindings when it submits the job. The reporter searches by the single tag `modelops-<intake_uid>-<benchmark_id>` and the configured owner, then verifies the original job detail, including its tenant, owner, selected benchmark ID and provider. The job's top-level `custom` map must contain the root UID and full prepared digest. These fields are part of the EvalHub evaluation configuration. They are not Kubernetes labels. The following example illustrates the fields for a Quality evaluation. Use the actual UID and immutable digest from the corresponding deployment.
 
 ```json
 {
@@ -48,7 +56,7 @@ The independent producer must verify the deployed ModelCar and bind its job to t
 }
 ```
 
-The reporter checks an already running matching job until completion or the configured deadline. The root reporting task allows 5 hours 15 minutes, including up to 5 hours of polling and 15 minutes for startup, report creation and S3 upload. A custom Task or PipelineRun timeout can shorten that interval. Register the job within the configured discovery window. Fresh reader configuration allows up to 90 seconds by default. Existing Secrets without the discovery key make one initial lookup. Zero matches or an unconfigured reader allows fallback to the pre-existing protected S3 evidence source. Authentication failures, duplicate candidates, failed jobs and binding errors produce an evaluation error. They cannot be masked by an older staged result. [EvalHub job API](https://eval-hub.github.io/eval-hub/) · [EvalHub result semantics](https://eval-hub.github.io/guides/results-and-scoring/)
+The reporter waits for the producer's matching job until completion or the configured deadline. The root reporting task allows 5 hours 15 minutes, including up to 5 hours of polling and 15 minutes for startup, report creation and S3 upload. A custom Task or PipelineRun timeout can shorten that interval. The default reader configuration allows 90 seconds for registration. Zero matches or an unconfigured reader allows fallback to the pre-existing protected S3 evidence source. Authentication failures, duplicate candidates, failed jobs and binding errors produce an evaluation error. They cannot be masked by an older staged result. [EvalHub job API](https://eval-hub.github.io/eval-hub/) · [EvalHub result semantics](https://eval-hub.github.io/guides/results-and-scoring/)
 
 ## Read a collection result
 

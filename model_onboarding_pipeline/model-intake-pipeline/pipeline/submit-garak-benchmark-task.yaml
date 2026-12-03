@@ -1,0 +1,203 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: submit-garak-benchmark
+spec:
+  description: Submit one digest-bound Garak evaluation while the intake model is deployed.
+  params:
+  - name: intake-uid
+    type: string
+  - name: model-digest
+    type: string
+  - name: benchmark-id
+    type: string
+    default: ''
+  - name: benchmark-ids
+    type: string
+    default: ''
+  - name: model-name
+    type: string
+  - name: target-namespace
+    type: string
+  - name: target
+    type: string
+  results:
+  - name: evalhub-job-id
+    description: ID of the registered EvalHub evaluation.
+  volumes:
+  - name: evalhub-ca
+    configMap:
+      name: modelops-garak-evalhub-service-ca
+      items:
+      - key: service-ca.crt
+        path: ca.crt
+  steps:
+  - name: submit
+    image: registry.access.redhat.com/ubi9/python-311:latest
+    volumeMounts:
+    - name: evalhub-ca
+      mountPath: /var/run/modelops-evalhub
+      readOnly: true
+    env:
+    - name: EVALHUB_URL
+      value: https://evalhub.vllm.svc:8443
+    - name: EVALHUB_TENANT
+      value: vllm
+    - name: EVALHUB_TOKEN_FILE
+      value: /var/run/secrets/kubernetes.io/serviceaccount/token
+    - name: EVALHUB_CA_FILE
+      value: /var/run/modelops-evalhub/ca.crt
+    - name: INTAKE_UID
+      value: $(params.intake-uid)
+    - name: MODEL_DIGEST
+      value: $(params.model-digest)
+    - name: BENCHMARK_ID
+      value: $(params.benchmark-id)
+    - name: MODEL_NAME
+      value: $(params.model-name)
+    - name: TARGET_NAMESPACE
+      value: $(params.target-namespace)
+    - name: TARGET_URL
+      value: $(params.target)
+    - name: JOB_ID_RESULT
+      value: $(results.evalhub-job-id.path)
+    script: |
+      #!/usr/bin/env python3
+      import base64
+      from http.client import HTTPException
+      import json
+      import os
+      from pathlib import Path
+      import re
+      import ssl
+      import time
+      from urllib.error import HTTPError, URLError
+      from urllib.parse import urlencode
+      from urllib.request import build_opener, HTTPSHandler, ProxyHandler, Request, HTTPRedirectHandler
+
+      UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+      DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+      JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,35}")
+      PROFILES = {"owasp_llm_top10", "avid", "avid_security", "avid_ethics",
+                  "avid_performance", "intents", "quality", "cwe", "quick"}
+      MAX_RESPONSE = 2 * 1024 * 1024
+
+      class APIError(RuntimeError):
+          pass
+
+      class NoRedirect(HTTPRedirectHandler):
+          def redirect_request(self, *args):
+              return None
+
+      def require(ok, message):
+          if not ok:
+              raise APIError(message)
+
+      uid = os.environ["INTAKE_UID"]
+      digest = os.environ["MODEL_DIGEST"]
+      selected = [value.strip() for value in (os.environ["BENCHMARK_ID"], os.environ["BENCHMARK_IDS"])
+                  if value.strip()]
+      require(len(selected) == 1 and "," not in selected[0],
+              "Select exactly one Garak benchmark ID.")
+      benchmark = selected[0]
+      model = os.environ["MODEL_NAME"]
+      target_namespace = os.environ["TARGET_NAMESPACE"]
+      target = os.environ["TARGET_URL"]
+      tenant = os.environ["EVALHUB_TENANT"]
+      base = os.environ["EVALHUB_URL"].rstrip("/")
+      require(UID.fullmatch(uid), "Invalid intake UID.")
+      require(DIGEST.fullmatch(digest), "Invalid prepared ModelCar digest.")
+      require(benchmark in PROFILES, "Unsupported Garak benchmark ID.")
+      require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", model), "Invalid model name.")
+      require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", target_namespace),
+              "Invalid target namespace.")
+      require(tenant == "vllm" and base == "https://evalhub.vllm.svc:8443", "Unexpected EvalHub tenant or URL.")
+      require(target == f"http://{model}-predictor.{target_namespace}.svc.cluster.local:8080/v1",
+              "The benchmark target must be this intake's in-cluster model endpoint.")
+
+      token_file = Path(os.environ["EVALHUB_TOKEN_FILE"])
+      try:
+          token = token_file.read_text().strip()
+          payload = token.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+      except (OSError, ValueError, IndexError, TypeError):
+          raise APIError("Cannot read the PipelineRun service-account identity.") from None
+      owner = claims.get("sub")
+      require(owner == "system:serviceaccount:vllm:pipeline", "The submit Task must run as the vllm pipeline service account.")
+      context = ssl.create_default_context(cafile=os.environ["EVALHUB_CA_FILE"])
+      opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=context))
+
+      def api(method, path, body=None):
+          # Read the projected token for each call so kubelet rotation remains effective.
+          bearer = token_file.read_text().strip()
+          headers = {"Authorization": "Bearer " + bearer, "X-Tenant": tenant, "Accept": "application/json"}
+          data = None
+          if body is not None:
+              data = json.dumps(body, separators=(",", ":")).encode()
+              headers["Content-Type"] = "application/json"
+          request = Request(base + path, data=data, headers=headers, method=method)
+          try:
+              with opener.open(request, timeout=20) as response:
+                  raw = response.read(MAX_RESPONSE + 1)
+                  require(response.status in (200, 201, 202) and len(raw) <= MAX_RESPONSE,
+                          "EvalHub returned an unexpected response.")
+          except HTTPError as error:
+              error.close()
+              raise APIError(f"EvalHub {method} returned HTTP {error.code}.") from None
+          except (OSError, URLError, HTTPException, ssl.SSLError):
+              raise APIError(f"EvalHub {method} request failed.") from None
+          try:
+              result = json.loads(raw)
+          except (ValueError, RecursionError):
+              raise APIError("EvalHub returned invalid JSON.") from None
+          require(isinstance(result, dict) and not result.get("errors"), "EvalHub returned an invalid or partial result.")
+          return result
+
+      tag = f"modelops-{uid}-{benchmark}"
+
+      def existing_job():
+          query = urlencode({"tags": tag, "owner": owner, "limit": 25, "offset": 0})
+          page = api("GET", "/api/v1/evaluations/jobs?" + query)
+          items = page.get("items")
+          require(type(page.get("total_count")) is int and isinstance(items, list),
+                  "EvalHub returned an invalid job listing.")
+          require(page["total_count"] <= 1, "Multiple jobs match this intake tag and producer owner.")
+          if not items:
+              return None
+          resource = items[0].get("resource") or {}
+          job_id = resource.get("id")
+          require(isinstance(job_id, str) and JOB_ID.fullmatch(job_id), "EvalHub returned an invalid job ID.")
+          job = api("GET", "/api/v1/evaluations/jobs/" + job_id)
+          detail = job.get("resource") or {}
+          custom = job.get("custom") or {}
+          members = job.get("benchmarks") or (job.get("status") or {}).get("benchmarks") or []
+          matches = [x for x in members if isinstance(x, dict) and x.get("id") == benchmark
+                     and x.get("provider_id") == "garak"]
+          require(detail.get("id") == job_id and detail.get("owner") == owner and detail.get("tenant") == tenant
+                  and tag in (job.get("tags") or []) and custom.get("modelops_intake_uid") == uid
+                  and custom.get("modelops_model_digest") == digest and len(matches) == 1,
+                  "The existing EvalHub job does not match this intake and ModelCar.")
+          return job_id
+
+      job_id = existing_job()
+      if job_id is None:
+          if benchmark == "quick":
+              parameters = {"generations": 1, "parallel_attempts": 1,
+                            "probes": "lmrc.Profanity", "timeout_seconds": 900}
+          else:
+              parameters = {"execution_mode": "simple", "garak_config": {"run": {"generations": 1}}}
+          payload = {
+              "name": f"modelops-{uid}-{benchmark}",
+              "model": {"url": target, "name": model},
+              "benchmarks": [{"id": benchmark, "provider_id": "garak", "parameters": parameters}],
+              "tags": [tag],
+              "custom": {"modelops_intake_uid": uid, "modelops_model_digest": digest},
+          }
+          created = api("POST", "/api/v1/evaluations/jobs", payload)
+          resource = created.get("resource") or created
+          job_id = resource.get("id")
+          require(isinstance(job_id, str) and JOB_ID.fullmatch(job_id), "EvalHub did not return a valid job ID.")
+          print(f"Submitted Garak {benchmark} job {job_id} for intake {uid} and {digest}.", flush=True)
+      else:
+          print(f"Reusing matching Garak {benchmark} job {job_id}.", flush=True)
+      Path(os.environ["JOB_ID_RESULT"]).write_text(job_id)

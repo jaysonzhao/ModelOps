@@ -69,7 +69,7 @@ dispatcher then starts a separate promotion PipelineRun in `vllm`; staging workl
   through `protectai/deberta-v3-base-prompt-injection-v2`. Halts if accuracy
   is below 0.80.
 . *OpenShift Q&A* — Scores the fixed OpenShift questions and records its own evaluation evidence.
-. *Optional Garak benchmark reports* — Retrieves a verified result for the selected ID and publishes an S3 manifest before teardown. Promotion requires a completed result whenever this option is enabled.
+. *Optional Garak benchmark* — A separate producer submits the selected EvalHub job while the model is deployed. The read-only report Task verifies its UID and ModelCar digest and publishes an S3 manifest before teardown; the evidence gate runs after cleanup and Quay publication.
 . *Teardown and publish* — Removes the sandbox deployment, then verifies the ImageStream
   digest at Quay and records a signed-by-hash handoff for promotion.
 
@@ -315,8 +315,11 @@ oc apply -f model-intake-pipeline/pipeline/model-intake-promotion.yaml
 oc apply -f model-intake-pipeline/dispatcher/dispatcher.yaml
 # Build/install the optional Garak scanner image and install its Task
 OWASP_SCANNER_IMAGE= PIPELINE_NS=vllm bash owasp-scan/install-scanner.sh --build
-# Build the completed-report importer and pin its Task to the resulting image digest
+# Build/install the benchmark report reader and install its separate EvalHub producer
 PIPELINE_NS=vllm bash garak-benchmarks/install-reporter.sh --build
+# Configure the read-only report credential to expect the producer service account
+EVALUATION_OWNER=system:serviceaccount:vllm:pipeline bash evalhub/vllm/configure-reader.sh
+bash evalhub/vllm/verify-reader.sh
 # Apply the sandbox Pipeline last, after all referenced Tasks exist
 oc apply -f model-intake-pipeline/pipeline/model-intake-pipeline.yaml
 ----
@@ -396,7 +399,7 @@ promotion run automatically.
 Create a PipelineRun YAML (see `model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml`
 for a template) and apply it:
 
-Set `run-garak-benchmarks` to `"true"` and `garak-benchmark-id` to one ID such as `avid`. The reporter reads the matching EvalHub job or the verified source object for the root intake UID and ModelCar digest. See link:garak-benchmarks/README.md[setup and verification] for access, provenance and report states.
+Set `run-garak-benchmarks` to `"true"` and `garak-benchmark-id` to one ID such as `quick`. After the model is ready, a separate producer Task submits one digest-bound EvalHub evaluation. The report Task remains read-only: it waits for that exact job, validates its intake UID and prepared ModelCar digest, then publishes the report to S3. The pipeline service account needs create permission for EvalHub evaluations; the report reader uses its separate read-only credential. See link:garak-benchmarks/README.md[setup and verification] for configuration and result states.
 
 Earlier OWASP PipelineRun clients can use `run-garak-owasp` and `garak-owasp-profiles`.
 See link:owasp-scan/control-evidence.md[control evidence] for that historical assessment workflow.

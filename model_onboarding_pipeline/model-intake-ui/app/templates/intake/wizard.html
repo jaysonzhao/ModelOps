@@ -201,8 +201,8 @@
         <div class="form-group">
             <label><input type="checkbox" name="run-garak-benchmarks" value="true"
                 aria-describedby="garak-benchmark-hint" {% if defaults.get('run-garak-benchmarks') == 'true' %}checked{% endif %}>
-                Import a Garak benchmark result</label>
-            <p id="garak-benchmark-hint" class="form-hint">Register the model evaluation in EvalHub, or stage its completed result in S3. Missing or unverifiable evidence blocks promotion.</p>
+                Run a Garak benchmark in EvalHub</label>
+            <p id="garak-benchmark-hint" class="form-hint">The intake submits the selected benchmark against the live model. Its report is bound to this intake and the prepared ModelCar digest. Missing or unverifiable results block promotion.</p>
             <input type="hidden" name="garak-benchmark-id-present" value="true">
             <div class="garak-benchmark-field">
                 <label for="garak-benchmark-id">Benchmark ID</label>

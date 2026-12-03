@@ -42,13 +42,13 @@ If your GPU Operator namespace is not `nvidia-gpu-operator`, edit the Role/RoleB
 
 ### 3b. EvalHub evaluations RBAC
 
-Required so the pipeline SA can submit/poll GuideLLM jobs (EvalHub SAR on `trustyai.opendatahub.io/evaluations`):
+Required so the pipeline SA can submit intake Garak and promotion GuideLLM jobs (EvalHub SAR on `trustyai.opendatahub.io/evaluations`):
 
 ```bash
 oc apply -f model_onboarding_pipeline/model-intake-pipeline/pipeline/evalhub-rbac.yaml
 ```
 
-Without this, `benchmark` fails with `403 Forbidden (user=system:serviceaccount:vllm:pipeline, verb=create, resource=evaluations)`. Prompt-injection gates do not create EvalHub jobs.
+Without this, the Garak producer or GuideLLM task fails with `403 Forbidden (user=system:serviceaccount:vllm:pipeline, verb=create, resource=evaluations)`. Prompt-injection gates do not create EvalHub jobs. The Garak producer submits a UID and ModelCar digest-bound job; its following report Task uses a separate read-only credential.
 
 GuideLLM workers run in the staging tenant namespace and report status/results to the EvalHub service on TCP 8443. The shared EvalHub namespace NetworkPolicy must allow this callback traffic. `deploy-all.sh` applies `evalhub-tenant-callback-networkpolicy.yaml` scoped to the configured staging namespace; without it, GuideLLM can finish while EvalHub stays `pending` because callback requests time out.
 

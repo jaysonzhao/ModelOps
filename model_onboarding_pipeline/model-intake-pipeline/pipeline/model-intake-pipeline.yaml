@@ -210,7 +210,7 @@ spec:
   - name: run-garak-benchmarks
     type: string
     default: 'false'
-    description: Collect the completed Garak evaluation for the single selected benchmark.
+    description: Submit and report one digest-bound Garak evaluation for the selected benchmark.
   - name: garak-fail-on-criteria
     type: string
     default: 'false'
@@ -777,9 +777,37 @@ spec:
     - name: shared-workspace
       workspace: shared-workspace
       subPath: requests/$(context.pipelineRun.uid)
+  - name: submit-garak-benchmark
+    runAfter:
+    - openshift-qa-eval
+    onError: continue
+    when:
+    - input: $(params.run-garak-benchmarks)
+      operator: in
+      values:
+      - 'true'
+    taskRef:
+      name: submit-garak-benchmark
+    timeout: 5m0s
+    params:
+    - name: intake-uid
+      value: $(context.pipelineRun.uid)
+    - name: model-digest
+      value: $(tasks.prepare-modelcar.results.internal-modelcar-digest)
+    - name: benchmark-id
+      value: $(params.garak-benchmark-id)
+    - name: benchmark-ids
+      value: $(params.garak-benchmark-ids)
+    - name: model-name
+      value: $(params.model-name)
+    - name: target-namespace
+      value: $(params.target-namespace)
+    - name: target
+      value: http://$(params.model-name)-predictor.$(params.target-namespace).svc.cluster.local:8080/v1
   - name: garak-benchmark-reports
     runAfter:
     - openshift-qa-eval
+    - submit-garak-benchmark
     when:
     - input: $(params.run-garak-benchmarks)
       operator: in

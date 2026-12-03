@@ -7,6 +7,10 @@ if [[ $# != 2 ]]; then
 fi
 ns=$1
 cd "$2"
+if [[ "$ns" != vllm ]]; then
+  echo "The configured EvalHub service and reader setup are currently scoped to vllm (got: $ns)." >&2
+  exit 1
+fi
 base=model_onboarding_pipeline
 oc -n "$ns" get deploy benchmark-viewer model-intake -o name
 oc -n "$ns" get bc benchmark-viewer model-intake-ui -o name
@@ -35,5 +39,7 @@ build_ui() {
 }
 build_ui benchmark-viewer "$base/results-ui" benchmark-viewer
 PIPELINE_NS="$ns" bash "$base/garak-benchmarks/install-reporter.sh" --build
+EVALUATION_OWNER="system:serviceaccount:${ns}:pipeline" bash "$base/evalhub/vllm/configure-reader.sh"
+bash "$base/evalhub/vllm/verify-reader.sh"
 python3 "$base/garak-benchmarks/upgrade-benchmark-pipeline.py" "$ns" --apply
 build_ui model-intake-ui "$base/model-intake-ui" model-intake

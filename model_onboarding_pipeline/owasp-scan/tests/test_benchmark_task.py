@@ -15,6 +15,8 @@ class BenchmarkReportWiringTests(unittest.TestCase):
         self.defaults = {p["name"]: p.get("default") for p in pipeline["params"]}
         self.nodes = {t["name"]: t for t in pipeline["tasks"]}
         self.task = yaml.safe_load((PIPELINE / "garak-benchmark-reports-task.yaml").read_text())["spec"]
+        self.submitter_doc = yaml.safe_load((PIPELINE / "submit-garak-benchmark-task.yaml").read_text())
+        self.submitter = self.submitter_doc["spec"]
 
     def test_report_selection_has_precedence_and_both_paths_default_off(self):
         self.assertEqual(self.defaults["run-garak-benchmarks"], "false")
@@ -22,11 +24,12 @@ class BenchmarkReportWiringTests(unittest.TestCase):
         self.assertEqual(self.defaults["garak-benchmark-ids"], "")
         for old, new, enabled in [
             ("false", "false", []), ("true", "false", ["garak-owasp-scan"]),
-            ("false", "true", ["garak-benchmark-reports"]), ("true", "true", ["garak-benchmark-reports"]),
+            ("false", "true", ["submit-garak-benchmark", "garak-benchmark-reports"]),
+            ("true", "true", ["submit-garak-benchmark", "garak-benchmark-reports"]),
         ]:
             inputs = {"$(params.run-garak-benchmarks)": new, "$(params.run-garak-owasp)": old}
             selected = []
-            for task_name in ("garak-owasp-scan", "garak-benchmark-reports"):
+            for task_name in ("garak-owasp-scan", "submit-garak-benchmark", "garak-benchmark-reports"):
                 matches = []
                 for rule in self.nodes[task_name]["when"]:
                     self.assertIn(rule["operator"], {"in", "notin"})
@@ -39,8 +42,26 @@ class BenchmarkReportWiringTests(unittest.TestCase):
     def test_ordering_and_run_identity(self):
         node = self.nodes["garak-benchmark-reports"]
         self.assertEqual(node["taskRef"]["name"], "garak-benchmark-reports")
-        self.assertEqual(node["runAfter"], ["openshift-qa-eval"])
+        self.assertEqual(node["runAfter"], ["openshift-qa-eval", "submit-garak-benchmark"])
         self.assertEqual(node["timeout"], "5h15m0s")
+        submit = self.nodes["submit-garak-benchmark"]
+        self.assertEqual(submit["taskRef"]["name"], "submit-garak-benchmark")
+        self.assertEqual(submit["runAfter"], ["openshift-qa-eval"])
+        self.assertEqual(submit["onError"], "continue")
+        self.assertEqual(submit["when"], node["when"])
+        submit_params = {p["name"]: p["value"] for p in submit["params"]}
+        self.assertEqual(submit_params["intake-uid"], "$(context.pipelineRun.uid)")
+        self.assertEqual(submit_params["model-digest"], "$(tasks.prepare-modelcar.results.internal-modelcar-digest)")
+        self.assertEqual(submit_params["benchmark-id"], "$(params.garak-benchmark-id)")
+        self.assertEqual(submit_params["target-namespace"], "$(params.target-namespace)")
+        self.assertIn("$(params.model-name)-predictor.$(params.target-namespace)", submit_params["target"])
+        self.assertEqual(self.submitter_doc["metadata"]["name"], "submit-garak-benchmark")
+        producer_param_names = {p["name"] for p in self.submitter["params"]}
+        self.assertEqual(producer_param_names, {"intake-uid", "model-digest", "benchmark-id", "benchmark-ids",
+                                                  "model-name", "target-namespace", "target"})
+        producer_script = self.submitter["steps"][0]["script"]
+        self.assertIn('"probes": "lmrc.Profanity"', producer_script)
+        self.assertIn('"timeout_seconds": 900', producer_script)
         self.assertIn("garak-benchmark-reports", self.nodes["teardown-model"]["runAfter"])
         params = {p["name"]: p["value"] for p in node["params"]}
         self.assertEqual(set(params), {p["name"] for p in self.task["params"]})

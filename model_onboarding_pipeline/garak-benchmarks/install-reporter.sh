@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Build/install the report reader, result gate and separate EvalHub submitter.
 set -euo pipefail
 ns="${PIPELINE_NS:-vllm}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -61,3 +62,10 @@ json.dump(task, sys.stdout)
 
 install_task verify-garak-benchmark-result verify
 install_task garak-benchmark-reports import-reports
+oc -n "$ns" apply -f "$definitions/submit-garak-benchmark-task.yaml"
+installed="$(oc -n "$ns" get task submit-garak-benchmark -o jsonpath='{.metadata.name}')"
+[[ "$installed" == submit-garak-benchmark ]] || {
+  echo 'The separate EvalHub producer Task was not installed.' >&2
+  exit 1
+}
+echo 'Installed submit-garak-benchmark (the reporting Task remains read-only).'

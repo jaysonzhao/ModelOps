@@ -19,17 +19,22 @@ def task(name, **values):
 
 
 def sample():
-    reporter, gate = upgrade.REPORTER, upgrade.GATE
+    reporter, submitter, gate = upgrade.REPORTER, upgrade.SUBMITTER, upgrade.GATE
     opt_in = [{"input": "$(params.run-garak-benchmarks)", "operator": "in", "values": ["true"]}]
     params = [binding("intake-uid", "$(context.pipelineRun.uid)"),
               binding("model-digest", "$(tasks.prepare-modelcar.results.internal-modelcar-digest)"),
               binding("benchmark-id", "$(params.garak-benchmark-id)"),
               binding("benchmark-ids", "$(params.garak-benchmark-ids)")]
+    submit_params = [*params, binding("model-name", "$(params.model-name)"),
+                     binding("target-namespace", "$(params.target-namespace)"),
+                     binding("target", "http://$(params.model-name)-predictor.$(params.target-namespace).svc.cluster.local:8080/v1")]
     nodes = [task("prepare-modelcar"), task("openshift-qa-eval"),
              task("garak-owasp-scan", when=[
                  {"input": "$(params.run-garak-owasp)", "operator": "in", "values": ["true"]},
                  {"input": "$(params.run-garak-benchmarks)", "operator": "notin", "values": ["true"]}]),
-             task(reporter, when=copy.deepcopy(opt_in), runAfter=["openshift-qa-eval"], params=params, timeout="5h15m0s"),
+             task(submitter, when=copy.deepcopy(opt_in), runAfter=["openshift-qa-eval"], params=submit_params,
+                  onError="continue"),
+             task(reporter, when=copy.deepcopy(opt_in), runAfter=["openshift-qa-eval", submitter], params=params, timeout="5h15m0s"),
              task("teardown-model", runAfter=["garak-owasp-scan", reporter]),
              task("publish-modelcar", runAfter=["teardown-model"]),
              task(gate, when=opt_in, runAfter=["publish-modelcar"],
@@ -53,7 +58,9 @@ def earlier_install():
     doc["spec"]["tasks"].remove(node(doc, upgrade.GATE))
     node(doc, upgrade.REPORTER)["params"].pop(2)
     node(doc, upgrade.REPORTER)["timeout"] = "15m0s"
+    node(doc, upgrade.REPORTER)["runAfter"].remove(upgrade.SUBMITTER)
     node(doc, upgrade.HANDOFF)["runAfter"].remove(upgrade.GATE)
+    doc["spec"]["tasks"].remove(node(doc, upgrade.SUBMITTER))
     return doc
 
 
@@ -83,7 +90,7 @@ class TestUpgrade(unittest.TestCase):
         node(live, upgrade.HANDOFF)["runAfter"].append("site-image-sign")
         live["spec"]["params"].append({"name": "site-region", "default": "a"})
         ops = upgrade.changes(live, desired)
-        self.assertEqual(len(ops), 6)
+        self.assertEqual(len(ops), 8)
         self.assertEqual(ops[0], {"op": "test", "path": "/metadata/resourceVersion", "value": "321"})
         updated = apply(live, ops)
         self.assertEqual(node(updated, upgrade.REPORTER)["timeout"], "31m0s")
@@ -145,9 +152,13 @@ class TestUpgrade(unittest.TestCase):
         ready_reporter = {"spec": {"params": [{"name": "benchmark-id"}, {"name": "benchmark-ids"}],
                                    "results": [{"name": "scan-state"}]}}
         ready_gate = {"spec": {"params": [{"name": "scan-state"}, {"name": upgrade.FAIL_ON_CRITERIA}]}}
+        ready_submitter = {"metadata": {"name": upgrade.SUBMITTER}, "spec": {
+            "params": [{"name": name} for name in ("intake-uid", "model-digest", "benchmark-id",
+                "benchmark-ids", "model-name", "target-namespace", "target")],
+            "results": [{"name": "evalhub-job-id"}]}}
         for persist in (False, True):
             with self.subTest(persist=persist), patch.object(upgrade, "resource", side_effect=[
-                sample(), earlier_install(), ready_reporter, ready_gate
+                sample(), earlier_install(), ready_reporter, ready_gate, ready_submitter
             ]), patch.object(upgrade.subprocess, "run") as run, patch("builtins.print"):
                 upgrade.install("site-namespace", persist)
                 calls = [call.args[0] for call in run.call_args_list]

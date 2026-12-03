@@ -17,11 +17,12 @@ Run the commands from this directory. For a new instance, the installer creates 
 
 ## 2. Connect the existing report Task
 
-Set the **owner of the evaluations** to the identity recorded by EvalHub in the original job's `resource.owner`. A service-account owner typically looks like `system:serviceaccount:PROJECT:ACCOUNT`. If the instance is empty and you are validating the installation first, use the exact smoke-test owner shown below. Reconfigure it for your real evaluation producer before starting a model intake.
+Set the **owner of the evaluations** to the identity recorded by EvalHub in the original job's `resource.owner`. A service-account owner typically looks like `system:serviceaccount:PROJECT:ACCOUNT`. For the intake producer Task, this is `system:serviceaccount:vllm:pipeline`. The isolated diagnostic smoke Task uses a different owner; reconfigure the Secret to the intake owner before starting a model intake.
 
 ```bash
-# This owner is correct for the optional execution check in step 3.
-export EVALUATION_OWNER='system:serviceaccount:modelops-evalhub-clients:evalhub-garak-smoke'
+# Use this owner for a model intake. The optional isolated execution check uses
+# a separate identity and needs its own reader configuration when selected.
+export EVALUATION_OWNER='system:serviceaccount:vllm:pipeline'
 bash configure-reader.sh
 bash verify-reader.sh
 ```
@@ -49,9 +50,9 @@ Expect a concrete `evaluation-id` and `verified-probe = test.Blank`. The fixed f
 
 ## 4. Verify the report for an actual model
 
-Set `EVALUATION_OWNER` to the **actual model evaluation producer** and rerun `bash configure-reader.sh`. Keep the UI opt-in disabled by default. For a new intake with reporting enabled, select one of `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe` or `quick`. Use the verifier's catalog output to establish which IDs the deployed provider advertises. Your attachment lists `garak`; it does not list `garak-kfp`.
+The intake rollout configures the reader for `system:serviceaccount:vllm:pipeline`. Keep the UI opt-in disabled by default. For a new intake with reporting enabled, select one of `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe` or `quick`. Use the verifier's catalog output to establish which IDs the deployed provider advertises. Your attachment lists `garak`; it does not list `garak-kfp`.
 
-The production Task imports the selected result from an existing job or collection in this EvalHub instance. Configure `DISCOVERY_TIMEOUT_SECONDS` when running `configure-reader.sh` to allow a late registration. Setup defaults to 90 seconds or the total poll timeout, whichever is shorter. A Secret without the optional key keeps the immediate lookup. The discovery and completion waits share the same total time budget. When discovery expires with zero matches, the reporter checks the staged source. A matching job still requires a producer.
+The production intake first submits the selected result with a separate producer Task, then imports the selected result from that exact job or collection. The report Task remains lookup-only. Its 90-second discovery interval allows the EvalHub API to expose the newly submitted job; the completion wait is bounded by the five-hour budget. When discovery expires with zero matches, the reporter checks the staged source.
 
 The verifier also shows installed LightEval capability IDs and primary metrics. For an instance with an explicit provider list, run `bash enable-lighteval.sh` if you want to add LightEval. The command preserves existing providers. Verify the catalog again after activation.
 

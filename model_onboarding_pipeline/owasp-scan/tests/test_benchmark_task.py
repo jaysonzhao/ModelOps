@@ -67,7 +67,7 @@ class BenchmarkReportWiringTests(unittest.TestCase):
         self.assertEqual(gate_task["metadata"]["name"], gate["taskRef"]["name"])
         step, = gate_task["spec"]["steps"]
         self.assertEqual(step["env"], [{"name": "BENCHMARK_STATE", "value": "$(params.scan-state)"}])
-        for state in ("complete", "evidence_gaps", "evaluation_error", "", "unknown"):
+        for state in ("complete", "evidence_gaps", "evaluation_error", "benchmark_failed", "", "unknown"):
             with self.subTest(state=state):
                 result = subprocess.run(["sh", "-c", step["script"]], env=dict(os.environ, BENCHMARK_STATE=state),
                                         capture_output=True)

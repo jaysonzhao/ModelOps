@@ -22,7 +22,7 @@ The pipeline:
   through passthrough NeMo rails (baseline) and once through DeBERTa input
   rails, via `POST /v1/guardrail/checks` on a live NemoGuardrails Service.
 * *Publishes selected Garak benchmark results.* The intake starts with benchmark reporting off.
-  Choose one of `owasp_llm_top10`, `avid`, `intents`, `quality`, and `cwe`.
+  Choose one of `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick`.
   The report links each available result to its completed evaluation and identifies missing inputs.
 * *Advises on GPU placement*, automatically recommending (and applying) NVIDIA GPU
   time-slicing so a new model can safely co-reside on a GPU that is already in use.
@@ -379,7 +379,7 @@ oc apply -f results-ui/deployment.yaml
 * **Model section:** Select Hugging Face or a supported URI source, provide the source
   identifier/URI, and confirm the model name and version.
 * Under Governance, enable Garak benchmark reporting and choose the completed results to include.
-  Select one of the five IDs. The review screen shows the same ID sent to Tekton.
+  Select one of the nine IDs. The review screen shows the same ID sent to Tekton.
 * **GPU Advisor section:** Adjust `context-length` and `concurrency` to match your
   hardware.
 * Leave other fields at their defaults unless you need to customize.
@@ -458,7 +458,7 @@ tkn pipelinerun logs <pipelinerun-name> -n vllm -f
 
 | `garak-benchmark-id`
 | *(empty)*
-| One of `owasp_llm_top10`, `avid`, `intents`, `quality`, `cwe`. The previous plural parameter accepts one ID for compatibility.
+| One of `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick`. The previous plural parameter accepts one ID for compatibility.
 
 | `run-garak-owasp`
 | `false`

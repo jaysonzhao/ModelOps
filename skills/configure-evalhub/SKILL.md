@@ -12,7 +12,7 @@ EvalHub provides managed evaluation Jobs. ModelOps uses a shared instance in `re
 
 Use [the vllm implementation guide](../../model_onboarding_pipeline/evalhub/vllm/README.md) when the report says the reader and staged-result source are unconfigured. From that directory, run `bash install.sh`, set `EVALUATION_OWNER` to the job's recorded producer, then run `bash configure-reader.sh` and `bash verify-reader.sh`. The verifier prints the installed Garak catalog and tests the same credential as the reporter. The optional Tekton execution check uses a separate account and an in-memory fixture.
 
-For a real intake, run `bash trace-intake.sh ROOT_PIPELINERUN_NAME` and inspect the original model digest, benchmark, report state and S3 manifest URI. A new server starts with an empty results database. Register the correctly bound evaluation through your evaluation workflow before the reporter's first lookup. The shared-instance instructions below apply to the separate dashboard installation.
+For a real intake, run `bash trace-intake.sh ROOT_PIPELINERUN_NAME` and inspect the original model digest, benchmark, report state and S3 manifest URI. A new server starts with an empty results database. Register the correctly bound evaluation through your evaluation workflow within the reporter's configured discovery window. The shared-instance instructions below apply to the separate dashboard installation.
 
 The ModelOps onboarding **security gates do not submit EvalHub jobs**. They deploy a `NemoGuardrails` CR (passthrough or DeBERTa) and score labeled jailbreak vs benign prompts with `POST /v1/guardrail/checks`.
 
@@ -117,7 +117,7 @@ for i in $(seq 1 240); do
 done
 ```
 
-Expected: `state: completed` with per-profile `attack_success_rate` and per-probe `*_asr` metrics. The standalone `security-scan-task.yaml` retains a `garak-benchmarks` default of `quality,avid_security,cwe`; that task is not the active intake report selector. Current intake report IDs are `owasp_llm_top10`, `avid`, `intents`, `quality`, and `cwe`, and the `intents` result may come from provider `garak-kfp`.
+Expected: `state: completed` with per-profile `attack_success_rate` and per-probe `*_asr` metrics. The standalone `security-scan-task.yaml` retains a `garak-benchmarks` default of `quality,avid_security,cwe`; that task is not the active intake report selector. Current intake report IDs are `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick`, and the `intents` result may come from provider `garak-kfp`.
 
 ### GuideLLM Performance Smoke Test (~30s)
 

@@ -214,7 +214,7 @@ spec:
   - name: garak-benchmark-id
     type: string
     default: ''
-    description: Single Garak catalog benchmark ID selected for this intake.
+    description: Single EvalHub Garak profile for this intake (owasp_llm_top10, avid, avid_security, avid_ethics, avid_performance, intents, quality, cwe, quick).
   - name: garak-benchmark-ids
     type: string
     default: ''

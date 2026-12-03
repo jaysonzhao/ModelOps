@@ -62,6 +62,115 @@ class ReadExistingEvaluationTest(unittest.TestCase):
                 self.assertEqual(result["metrics"], [{"name": "rate", "value": 0}, {"name": "count", "value": 8}])
                 self.assertEqual(result["provider_id"], job["benchmarks"][0]["provider_id"])
 
+    def collection_job(self):
+        job = self.job()
+        for provider, name, metric, value in [
+            ("lighteval", "arc:challenge", "acc", 0.75),
+            ("guidellm", "interactive", "ttft_p95_ms", 10),
+            ("garak", "avid", "rate", 0.1),
+        ]:
+            ref = {"provider_id": provider, "id": name}
+            index = len(job["benchmarks"])
+            job["benchmarks"].append(ref.copy())
+            job["status"]["benchmarks"].append(dict(ref, status="completed", benchmark_index=index))
+            job["results"]["benchmarks"].append(dict(ref, benchmark_index=index,
+                metrics={metric: value, "samples": 32},
+                test={"primary_score_metric": metric, "primary_score": value, "threshold": 0.5, "pass": index != 3}))
+        job["results"]["test"] = {"pass": True, "score": 0.8, "threshold": 0.5}
+        return job
+
+    def test_collection_preserves_separate_ids_scores_and_explicit_verdicts(self):
+        for reference in (False, True):
+            with self.subTest(collection_ref=reference):
+                job = self.collection_job()
+                if reference:
+                    job.pop("benchmarks")
+                    # These are parameter overrides, not the full resolved catalog.
+                    job["collection"] = {"id": "domain-acceptance", "benchmarks": [{"provider_id": "lighteval"}]}
+                job["results"]["benchmarks"].reverse()
+                job["status"]["benchmarks"].reverse()
+                evidence = self.read(self.page(job), job)
+                self.assertEqual(evidence["benchmark_id"], self.benchmark)
+                self.assertEqual(evidence["metrics"], [{"name": "rate", "value": 0}, {"name": "count", "value": 8}])
+                self.assertNotIn("benchmark_verdict", evidence)
+                self.assertEqual(evidence["evaluation_verdict"], "passed")
+                self.assertEqual(evidence["failed_benchmarks"], [{"provider_id": "garak", "benchmark_id": "avid"}])
+                self.assertEqual(evidence["companion_results"], [
+                    {"provider_id": "lighteval", "benchmark_id": "arc:challenge", "metrics": [{"name": "acc", "value": 0.75}]},
+                    {"provider_id": "guidellm", "benchmark_id": "interactive", "metrics": [{"name": "ttft_p95_ms", "value": 10}]}])
+
+    def test_absent_criteria_unknown_verdict_and_selected_failure(self):
+        job = self.collection_job()
+        job["results"].pop("test")
+        selected, capacity, _, other = job["results"]["benchmarks"]
+        selected["test"] = {"pass": False, "primary_score_metric": "rate", "primary_score": 0, "threshold": 0.5}
+        capacity.pop("test")
+        other.pop("test")
+        evidence = self.read(self.page(job), job)
+        self.assertEqual(evidence["benchmark_verdict"], "failed")
+        self.assertEqual(evidence["failed_benchmarks"], [{"provider_id": "garak", "benchmark_id": self.benchmark}])
+        self.assertNotIn("evaluation_verdict", evidence)
+        self.assertEqual(evidence["companion_results"][0]["metrics"], [{"name": "acc", "value": 0.75},
+                                                                       {"name": "samples", "value": 32}])
+        job["results"]["test"] = {"pass": "false"}
+        with self.assertRaisesRegex(reader.EvaluationReadError, reader.INVALID_METRICS):
+            self.read(self.page(job), job)
+
+    def test_collection_waits_for_resolved_membership_and_pins_reference(self):
+        job = self.collection_job()
+        job.pop("benchmarks")
+        job["collection"] = {"id": "release"}
+        pending = copy.deepcopy(job)
+        pending["status"] = {"state": "pending"}
+        pending.pop("results")
+        evidence = self.read(self.page(pending), pending, job)
+        self.assertEqual(evidence["evaluation_id"], "run-123")
+        wrong = copy.deepcopy(job)
+        wrong["collection"]["id"] = "different"
+        with self.assertRaisesRegex(reader.EvaluationReadError, reader.PROVENANCE_ERROR):
+            self.read(self.page(pending), pending, wrong)
+        wrong.pop("collection")
+        with self.assertRaisesRegex(reader.EvaluationReadError, reader.PROVENANCE_ERROR):
+            self.read(self.page(pending), wrong)
+
+    def test_mixed_job_rejects_duplicate_selection_missing_rows_and_index_drift(self):
+        for key in ("wrong-index", "missing-index", "missing-result", "different-id", "incomplete",
+                    "duplicate-provider-id", "ambiguous-garak", "wrong-test-score"):
+            with self.subTest(key=key):
+                job = self.collection_job()
+                progress = job["status"]["benchmarks"]
+                results = job["results"]["benchmarks"]
+                if key == "wrong-index":
+                    results[1]["benchmark_index"], results[2]["benchmark_index"] = 2, 1
+                elif key == "missing-index":
+                    del progress[1]["benchmark_index"]
+                elif key == "missing-result":
+                    results.pop()
+                elif key == "different-id":
+                    results[1]["id"] = "different"
+                elif key == "incomplete":
+                    progress[2]["status"] = "running"
+                elif key == "duplicate-provider-id":
+                    for rows in (results, progress, job["benchmarks"]):
+                        rows[2].update(provider_id=rows[1]["provider_id"], id=rows[1]["id"])
+                elif key == "ambiguous-garak":
+                    for rows in (results, progress, job["benchmarks"]):
+                        rows[3].update(provider_id="garak-kfp", id=self.benchmark)
+                else:
+                    results[3]["test"]["primary_score"] = 42
+                with self.assertRaises(reader.EvaluationReadError):
+                    self.read(self.page(job), job)
+
+    def test_oversized_collection_is_rejected_instead_of_reporting_a_partial_set(self):
+        job = self.job()
+        for index in range(1, 34):
+            ref = {"id": f"capability-{index}", "provider_id": "lighteval"}
+            job["benchmarks"].append(ref)
+            job["status"]["benchmarks"].append(dict(ref, status="completed", benchmark_index=index))
+            job["results"]["benchmarks"].append(dict(ref, benchmark_index=index, metrics={"exact_match": 0}))
+        with self.assertRaisesRegex(reader.EvaluationReadError, reader.INVALID_METRICS):
+            self.read(self.page(job), job)
+
     def test_large_result_uses_declared_primary_and_preserves_job_link(self):
         job = self.job()
         row = job["results"]["benchmarks"][0]

@@ -3,7 +3,7 @@ kind: Task
 metadata:
   name: verify-garak-benchmark-result
 spec:
-  description: Require a complete benchmark evaluation record before creating the promotion handoff.
+  description: Check the published evaluation and its recorded criteria before promotion.
   params:
   - name: scan-state
     type: string
@@ -16,9 +16,11 @@ spec:
     script: |
       #!/bin/sh
       set -eu
-      if [ "$BENCHMARK_STATE" = complete ]; then
-        echo 'The selected benchmark has a completed evaluation.'
-      else
-        echo 'A completed benchmark result is required. Open the report from the intake request to review the evidence.' >&2
-        exit 1
-      fi
+      case "$BENCHMARK_STATE" in
+        complete) echo 'The selected benchmark has measurements. Open the report for recorded criteria.'; exit 0 ;;
+        benchmark_failed) echo 'EvalHub recorded a failed criterion. Open the published report to see the benchmark and verdict.' >&2 ;;
+        evidence_gaps) echo 'No matching evaluation was available. Open the published report for the EvalHub and staged S3 lookup outcomes.' >&2 ;;
+        evaluation_error) echo 'The evaluation could not be verified. Open the published report for the reason.' >&2 ;;
+        *) echo 'The report Task returned an unrecognized state. Check its results.' >&2 ;;
+      esac
+      exit 1

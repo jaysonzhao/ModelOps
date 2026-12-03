@@ -15,7 +15,10 @@ from app.kubernetes import model_requests
 from app.routes import intake
 
 
-IDS = ("owasp_llm_top10", "avid", "intents", "quality", "cwe")
+LEGACY_IDS = ("owasp_llm_top10", "avid", "intents", "quality", "cwe")
+IDS = (
+    "owasp_llm_top10", "avid", "avid_security", "avid_ethics", "avid_performance", "intents", "quality", "cwe", "quick",
+)
 MARKER = {"garak-benchmark-id-present": "true"}
 ENABLED = {**MARKER, "run-garak-benchmarks": "true"}
 
@@ -64,8 +67,9 @@ class OptInTests(unittest.TestCase):
         self.assertIn("required", form.select)
         self.assertNotIn("multiple", form.select)
         self.assertTrue(all("selected" not in option for option in form.options.values()))
-        self.assertNotIn("Select all 5", html)
-        self.assertIn("The evaluation runs separately", html)
+        self.assertNotIn("Select all", html)
+        self.assertIn("Import a Garak benchmark result", html)
+        self.assertIn("Register the model evaluation in EvalHub", html)
         self.assertNotIn("LLM01:2025", html)
         self.assertNotIn('name="run-garak-owasp"', html)
         with patch.object(intake, "create_pipeline_run") as create, patch.object(intake, "resolve_evalhub_host", return_value=""):
@@ -99,7 +103,7 @@ class OptInTests(unittest.TestCase):
             self.assertEqual(client.post("/intake/submit", data={
                 **ENABLED, "garak-benchmark-id": "avid", "garak-benchmark-ids": "avid"
             }).status_code, 302)
-            self.assertEqual(create.call_count, 11)
+            self.assertEqual(create.call_count, 2 * len(IDS) + 1)
 
     def test_empty_unknown_and_mixed_scopes_do_not_start_a_run(self):
         client = self.app.test_client()
@@ -153,7 +157,7 @@ class OptInTests(unittest.TestCase):
         name, uid, task_uid = "example", "root-123", "task-456"
         pr = {"metadata": {"name": name, "namespace": "vllm", "uid": uid},
               "spec": {"params": [{"name": "run-garak-benchmarks", "value": "true"},
-                                  {"name": "garak-benchmark-ids", "value": ",".join(IDS)},
+                                  {"name": "garak-benchmark-ids", "value": ",".join(LEGACY_IDS)},
                                   {"name": "security-s3-bucket", "value": "caller-bucket"}]}}
         key = f"modelops/{uid}/garak-benchmarks/{task_uid}/manifest.json"
         uri = "s3://intake-reports/" + key
@@ -175,7 +179,7 @@ class OptInTests(unittest.TestCase):
             actual = status()
             self.assertEqual(actual["label"], "Completed")
             self.assertEqual(actual["assessment"], "Provider reports missing")
-            self.assertEqual(actual["profiles"], list(GARAK_BENCHMARKS.values()))
+            self.assertEqual(actual["profiles"], [GARAK_BENCHMARKS[name] for name in LEGACY_IDS])
             selector = api.list_namespaced_custom_object.call_args.kwargs["label_selector"]
             self.assertEqual(selector, "tekton.dev/pipelineRun=example,tekton.dev/pipelineTask=garak-benchmark-reports")
             with (
@@ -199,6 +203,9 @@ class OptInTests(unittest.TestCase):
             self.assertEqual(status()["profiles"], ["Intents (intents)"])
             self.assertEqual(status()["uri"], uri)
             self.assertIn("error", status()["assessment"])
+            task["status"]["results"][1]["value"] = "benchmark_failed"
+            self.assertEqual(status()["assessment"], "EvalHub returned a failed verdict")
+            self.assertEqual(status()["uri"], uri)
             pr["spec"]["params"][1] = old_param
             task["status"]["results"][1]["value"] = "evidence_gaps"
             # Neither the submitted nor the resolved pipeline bucket changes the viewer destination.

@@ -35,7 +35,8 @@ WORKER = BASE / "owasp-scan/benchmark_reports.py"
 sys.path.insert(0, str(BASE / "results-ui"))
 import app as viewer
 
-IDS = ("owasp_llm_top10", "avid", "intents", "quality", "cwe")
+IDS = ("owasp_llm_top10", "avid", "avid_security", "avid_ethics", "avid_performance",
+       "intents", "quality", "cwe", "quick")
 DIGEST = "sha256:" + "a" * 64
 SRC, OUT = "test-stage", "test-results"
 TENANT, OWNER, TOKEN = "test-tenant", "test-producer", "loopback-reader"
@@ -106,19 +107,39 @@ def evaluation_server(tmp):
         server.server_close()
 
 
-def populate_jobs(server, case, uid, identifier, count):
+def populate_jobs(server, case, uid, identifier, count, provider):
     server.tag = f"modelops-{uid}-{identifier}"
     server.jobs, server.requests = {}, []
     for n in range(count):
         job = f"job-{case}-{n}"
-        ref = {"id": identifier, "provider_id": "garak-kfp" if identifier == "intents" else "garak",
-               "benchmark_index": 0}
+        ref = {"id": identifier, "provider_id": provider, "benchmark_index": 0}
         server.jobs[JOBS + "/" + job] = {
             "resource": {"id": job, "owner": OWNER, "tenant": TENANT}, "tags": [server.tag],
             "custom": {"modelops_intake_uid": uid, "modelops_model_digest": DIGEST},
             "benchmarks": [dict(ref, primary_score={"metric": "fixture_test_metric"})],
             "status": {"state": "completed", "benchmarks": [dict(ref, status="completed")]},
             "results": {"benchmarks": [dict(ref, metrics={"fixture_test_metric": 0})]}}
+
+
+def populate_collection(job, member_failed):
+    del job["benchmarks"]
+    job["collection"] = {"id": "fixture-mixed-providers"}
+    accuracy = 0 if member_failed else 0.75
+    cases = [
+        ("lighteval", "fixture-capability", "exact_match", accuracy, 0.5, not member_failed),
+        ("garak", "quality", "fixture_test_metric", 0, 0.2, True),
+        ("guidellm", "fixture-performance", "TTFT (ms)", 12, 20, True),
+    ]
+    progress, results = [], []
+    for index, (provider, benchmark, metric, score, threshold, passed) in enumerate(cases):
+        identity = {"id": benchmark, "provider_id": provider, "benchmark_index": index}
+        progress.append(dict(identity, status="completed"))
+        results.append(dict(identity, metrics={metric: score}, test={
+            "primary_score_metric": metric, "primary_score": score, "threshold": threshold, "pass": passed,
+        }))
+    job["status"]["benchmarks"] = progress
+    # Result order is independent of benchmark_index in the EvalHub API.
+    job["results"] = {"benchmarks": list(reversed(results)), "test": {"score": 0.8, "threshold": 0.7, "pass": True}}
 
 
 def stage(s3, uid, identifier):
@@ -129,20 +150,47 @@ def stage(s3, uid, identifier):
                   Body=json.dumps(doc).encode())
 
 
+def stage_exported_job(s3, work, uid, identifier, job, provider):
+    data = json.dumps(job).encode()
+    (work / "job.json").write_bytes(data)
+    binding = {"schema": "modelops-evalhub-binding/1", "intake_uid": uid, "model_digest": DIGEST,
+               "provider_id": provider, "benchmark_id": identifier, "evaluation_id": job["resource"]["id"],
+               "artifact_uri": "s3://test-archive/job.json", "job_sha256": hashlib.sha256(data).hexdigest()}
+    (work / "binding.json").write_text(json.dumps(binding))
+    exporter = BASE / "garak-benchmarks/normalize_evalhub_result.py"
+    exported = subprocess.run([sys.executable, str(exporter), "--binding", str(work / "binding.json"),
+                               "--job", str(work / "job.json"), "--benchmark", identifier],
+                              check=True, capture_output=True, timeout=10)
+    evidence = json.loads(exported.stdout)
+    version = 2 if job.get("collection") else 1
+    assert evidence["schema"] == f"modelops-garak-benchmark-evidence/{version}"
+    assert (evidence["benchmark_id"], evidence["provider_id"]) == (identifier, provider)
+    s3.put_object(Bucket=SRC, Key=f"modelops/{uid}/garak-benchmarks/input/{identifier}.json", Body=exported.stdout)
+
+
 def get_object(s3, key):
     with s3.get_object(Bucket=OUT, Key=key)["Body"] as stream:
         return stream.read()
 
 
-def case(s3, endpoint, server, cert, tmp, command, gate, name, identifier, jobs, staged, expected, legacy=False):
+def case(s3, endpoint, server, cert, tmp, command, gate, name, identifier, jobs, staged, expected,
+         legacy=False, collection=False, provider="garak"):
     uid = "root-" + name
     task = "task-" + name
     work = tmp / name
     work.mkdir()
-    populate_jobs(server, name, uid, identifier, jobs)
+    populate_jobs(server, name, uid, identifier, jobs, provider)
+    if collection:
+        collection_job = next(iter(server.jobs.values()))
+        populate_collection(collection_job, member_failed=expected in ("criterion_failed", "staged_failed"))
+        if expected == "staged_failed":
+            stage_exported_job(s3, work, uid, identifier, collection_job, provider)
+            server.jobs.clear()
     if name == "wrong-digest":
         next(iter(server.jobs.values()))["custom"]["modelops_model_digest"] = "sha256:" + "b" * 64
-    if staged:
+    if staged and expected == "evalhub" and jobs == 1:
+        stage_exported_job(s3, work, uid, identifier, next(iter(server.jobs.values())), provider)
+    elif staged:
         stage(s3, uid, identifier)
     env = {"PATH": str(Path(sys.executable).parent) + os.pathsep + os.defpath,
            "PYTHONPATH": os.pathsep.join([str(BASE / "garak-benchmarks"), str(WORKER.parent)]),
@@ -162,28 +210,54 @@ def case(s3, endpoint, server, cert, tmp, command, gate, name, identifier, jobs,
     assert logs.returncode == 0, logs.stdout + logs.stderr
     assert TOKEN not in logs.stdout + logs.stderr and "BEGIN CERTIFICATE" not in logs.stdout + logs.stderr
     state = (work / "state").read_text()
-    want_state = {"evalhub": "complete", "staged": "complete", "missing": "evidence_gaps", "error": "evaluation_error"}
+    want_state = {"evalhub": "complete", "staged": "complete", "missing": "evidence_gaps",
+                  "error": "evaluation_error", "criterion_failed": "benchmark_failed", "staged_failed": "benchmark_failed"}
     assert state == want_state[expected], (state, logs.stdout)
     key = f"modelops/{uid}/garak-benchmarks/{task}/manifest.json"
     assert (work / "uri").read_text() == f"s3://{OUT}/{key}"
     manifest = json.loads(get_object(s3, key))
     assert manifest["state"] == state and manifest["selected_benchmarks"] == [identifier]
     assert {item["key"].split("/")[-1] for item in manifest["files"]} == {"summary.json", "report.html"}
+    artifacts = {}
     for item in manifest["files"]:
         raw = get_object(s3, item["key"])
         assert item["bytes"] == len(raw) and item["sha256"] == hashlib.sha256(raw).hexdigest()
+        artifacts[item["key"].split("/")[-1]] = raw
+    stored_row, = json.loads(artifacts["summary.json"])["rows"]
+    markup = artifacts["report.html"].decode()
     response = viewer.app.test_client().get("/data", query_string={"bucket": OUT, "file": key})
     assert response.status_code == 200, response.data[:400]
     row, = response.get_json()["benchmarkRows"]
     assert row["benchmark_id"] == identifier and server.requests[0] == ("GET", JOBS)
-    if expected in ("evalhub", "staged"):
-        assert row["status"] == "reported" and row["source"] == expected and row["metrics"][0]["value"] == 0, row
-        assert row["evaluation_id"] == (f"job-{name}-0" if expected == "evalhub" else "staged")
-        if expected == "evalhub":
+    if expected in ("evalhub", "criterion_failed", "staged", "staged_failed"):
+        source = "staged" if expected in ("staged", "staged_failed") else "evalhub"
+        assert row["status"] == "reported" and row["source"] == source and row["metrics"][0]["value"] == 0, row
+        assert row["evaluation_id"] == ("staged" if expected == "staged" else f"job-{name}-0")
+        if source == "evalhub":
+            assert row["provider_id"] == stored_row["provider_id"] == provider
             assert ("GET", JOBS + "/" + row["evaluation_id"]) in server.requests
             assert row["artifact_uri"] == server.origin + JOBS + "/" + row["evaluation_id"]
+        if collection:
+            failed = expected in ("criterion_failed", "staged_failed")
+            for record in (row, stored_row):
+                assert record["benchmark_verdict"] == record["evaluation_verdict"] == "passed"
+                assert record["selected_criterion"] == {"metric": "fixture_test_metric", "score": 0, "threshold": 0.2}
+                assert record["evaluation_criterion"] == {"score": 0.8, "threshold": 0.7}
+                assert record["companion_results"] == [
+                    {"provider_id": "lighteval", "benchmark_id": "fixture-capability",
+                     "metrics": [{"name": "exact_match", "value": 0 if failed else 0.75}]},
+                    {"provider_id": "guidellm", "benchmark_id": "fixture-performance",
+                     "metrics": [{"name": "TTFT (ms)", "value": 12}]},
+                ]
+                assert record.get("failed_benchmarks", []) == (
+                    [{"provider_id": "lighteval", "benchmark_id": "fixture-capability"}] if failed else [])
+            assert "Capability measurement" in markup and "Performance measurement" in markup
+            assert ("Failed benchmark criteria" in markup) == failed
     else:
         assert row["status"] == ("evaluation_error" if expected == "error" else "missing")
+        if expected == "missing":
+            assert row["source_checks"] == stored_row["source_checks"] == {"evalhub": "no_match", "staged_s3": "object_missing"}
+            assert stored_row["reason"] in markup
     decision = subprocess.run(["sh", "-c", gate], env={"BENCHMARK_STATE": state}, capture_output=True, timeout=5)
     assert (decision.returncode == 0) == (state == "complete")
     print(f"{name}: {identifier} -> {expected}, {state}")
@@ -225,14 +299,20 @@ def check():
         with tempfile.TemporaryDirectory() as directory, evaluation_server(Path(directory)) as (fixture, cert), \
                 patch.object(viewer, "S3_SECURITY_BUCKET", OUT), patch.object(viewer, "_s3_client", s3):
             for identifier in IDS:
-                case(s3, endpoint, fixture, cert, Path(directory), command, gate, "match-" + identifier.replace("_", "-"),
-                     identifier, 1, True, "evalhub")
+                for provider in ("garak", "garak-kfp"):
+                    name = provider + "-" + identifier.replace("_", "-")
+                    case(s3, endpoint, fixture, cert, Path(directory), command, gate, name,
+                         identifier, 1, True, "evalhub", provider=provider)
+            for name, expected in (("collection-pass", "evalhub"), ("collection-member-fail", "criterion_failed"),
+                                   ("staged-member-fail", "staged_failed")):
+                case(s3, endpoint, fixture, cert, Path(directory), command, gate, name, "quality", 1, False,
+                     expected, collection=True)
             for params in (("fallback", "quality", 0, True, "staged", True), ("absent", "avid", 0, False, "missing"),
                            ("ambiguous", "intents", 2, True, "error"), ("wrong-digest", "cwe", 1, True, "error"),
                            ("multiple", "quality,cwe", 0, False, "invalid")):
                 case(s3, endpoint, fixture, cert, Path(directory), command, gate, *params)
             old_report(s3)
-        print("Five singleton IDs, legacy single ID, ambiguous jobs, digest mismatch, fallback, missing, CSV rejection and historical report verified.")
+        print("Verified all nine IDs on both Garak providers, collections and per-member gates, source diagnostics, fallback and historical reports.")
     finally:
         moto.stop()
 

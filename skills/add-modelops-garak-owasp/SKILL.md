@@ -1,11 +1,11 @@
 ---
 name: add-modelops-garak-owasp
-description: Maintain historical ModelOps OWASP LLM 2025 reports and explicit legacy PipelineRun clients, including bounded Garak checks, digest-bound control evidence, verified S3 publication, and historical report viewing. The current intake uses the five-choice Garak benchmark report workflow.
+description: Maintain historical ModelOps OWASP LLM 2025 reports and explicit legacy PipelineRun clients, including bounded Garak checks, digest-bound control evidence, verified S3 publication, and historical report viewing. The current intake uses the nine-profile Garak benchmark report workflow.
 ---
 
 # Add and maintain the ModelOps OWASP LLM 2025 assessment
 
-Use this workflow for historical OWASP risk reports and direct PipelineRun clients. For the current five-choice intake, use [Garak benchmark reports](../../model_onboarding_pipeline/garak-benchmarks/README.md).
+Use this workflow for historical OWASP risk reports and direct PipelineRun clients. For the current nine-profile intake, use [Garak benchmark reports](../../model_onboarding_pipeline/garak-benchmarks/README.md).
 
 Work in `jaysonzhao/ModelOps`. Keep OWASP optional and request-scoped. At the ten-risk baseline the intake UI offered any subset of the ten official 2025 risk IDs, defaulted off, and passed the chosen IDs through the root PipelineRun into the dedicated `garak-owasp-scan` Task. LLM09 uses two bounded factual Garak probe/detector pairs; the other nine risks use verified control evidence. Preserve the legacy preset reader for historical runs. [Original implementation baseline](https://github.com/jaysonzhao/ModelOps/tree/b829f5b62aac514af3293d9e1af732bf80948b16) · [Ten-risk baseline](https://github.com/jaysonzhao/ModelOps/tree/101b4ea25a0ec9d6cbf7030d440a7157d1931aed)
 

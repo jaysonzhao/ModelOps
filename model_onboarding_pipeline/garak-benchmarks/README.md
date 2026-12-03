@@ -1,8 +1,8 @@
 # Publish one Garak benchmark result per intake
 
-The default-off intake accepts exactly one of `owasp_llm_top10`, `avid`, `intents`, `quality` or `cwe`. The root Pipeline uses the same lookup and gate for each choice. A trusted evaluation owner runs the job independently. This Task reads existing job status and measurements, writes the report to S3, and exposes the result to the promotion gate. It issues no requests to the target model and does not submit, cancel or rerun EvalHub jobs. The historical OWASP risk scanner remains separate from this selection.
+The default-off intake accepts exactly one of `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe` or `quick`. The root Pipeline uses the same lookup and gate for each choice. A trusted evaluation owner runs the job independently. This Task reads existing job status and measurements, writes the report to S3, and exposes the result to the promotion gate. It issues no requests to the target model and does not submit, cancel or rerun EvalHub jobs. The historical OWASP risk scanner remains separate from this selection.
 
-The reference uses one benchmark ID, persists evidence, then evaluates the gate. Its example runs `quick` and uses an attack-success-rate threshold. This patch keeps the five requested catalog IDs and requires a completed, attributable measurement. Interpret the original named metric on its own scale. [Reference pipeline](https://github.com/molasun/ai_model_governance_flow/blob/dd33dffdc6b080a2d953f28d091140efdabcf4e3/pipeline/70-garak-security/README.md#L130-L164)
+The reference uses one benchmark ID, persists evidence, then evaluates the gate. Its example runs `quick` and uses an attack-success-rate threshold. This patch keeps the registered Garak profiles and requires a completed, attributable measurement. Interpret the original named metric on its own scale. [Reference pipeline](https://github.com/molasun/ai_model_governance_flow/blob/dd33dffdc6b080a2d953f28d091140efdabcf4e3/pipeline/70-garak-security/README.md#L130-L164)
 
 ## Select one ID
 
@@ -26,7 +26,8 @@ Install the namespace-owned optional Secret `modelops-garak-evalhub-reader` in t
 | `owner` | Exact trusted evaluation producer identity recorded in `resource.owner` |
 | `token` | Reader bearer token authorized for that tenant's job API |
 | `ca.crt` | Optional PEM CA certificate for an internal service or private Route |
-| `pollTimeoutSeconds` | Optional wait for a matching job already in progress. Integer from 1 to 3600 seconds, default 1800. |
+| `pollTimeoutSeconds` | Total time budget for looking up a job and waiting for completion. Integer from 1 to 3600 seconds, default 1800. |
+| `discoveryTimeoutSeconds` | Optional wait for a newly registered matching job. Accepts 0–300 seconds within the total poll budget. A missing key means one immediate lookup. |
 
 Provision the Secret using a protected directory containing only the configured keys, one raw value per file. The bucket writer and EvalHub reader have separate credentials.
 
@@ -35,7 +36,7 @@ oc -n "$PIPELINE_NS" create secret generic modelops-garak-evalhub-reader \
   --from-file="$PROTECTED_EVALHUB_READER_DIRECTORY"
 ```
 
-The independent producer must verify the deployed ModelCar and bind its job to this root PipelineRun. The reporter searches by the single tag `modelops-<intake_uid>-<benchmark_id>` and the configured owner, then verifies the original job detail, including its tenant, owner, single benchmark ID and provider. The job's top-level `custom` map must contain the root UID and full prepared digest. These fields are part of the EvalHub evaluation configuration. They are not Kubernetes labels. The following example illustrates the fields for a Quality evaluation. Use the actual UID and immutable digest from the corresponding deployment.
+The independent producer must verify the deployed ModelCar and bind its job to this root PipelineRun. The reporter searches by the single tag `modelops-<intake_uid>-<benchmark_id>` and the configured owner, then verifies the original job detail, including its tenant, owner, selected benchmark ID and provider. The job's top-level `custom` map must contain the root UID and full prepared digest. These fields are part of the EvalHub evaluation configuration. They are not Kubernetes labels. The following example illustrates the fields for a Quality evaluation. Use the actual UID and immutable digest from the corresponding deployment.
 
 ```json
 {
@@ -47,19 +48,31 @@ The independent producer must verify the deployed ModelCar and bind its job to t
 }
 ```
 
-The reporter checks an already running matching job until completion or the configured deadline. The root task allows 70 minutes by default. A custom Task or PipelineRun timeout can shorten that interval. Put the binding on the job before the initial lookup. Zero matches or an unconfigured reader allows fallback to the pre-existing protected S3 evidence source. Authentication failures, duplicate candidates, failed jobs and binding errors produce an evaluation error. They cannot be masked by an older staged result. [EvalHub job API](https://eval-hub.github.io/eval-hub/) · [EvalHub result semantics](https://eval-hub.github.io/guides/results-and-scoring/)
+The reporter checks an already running matching job until completion or the configured deadline. The root task allows 70 minutes by default. A custom Task or PipelineRun timeout can shorten that interval. Register the job within the configured discovery window. Fresh reader configuration allows up to 90 seconds by default. Existing Secrets without the discovery key make one initial lookup. Zero matches or an unconfigured reader allows fallback to the pre-existing protected S3 evidence source. Authentication failures, duplicate candidates, failed jobs and binding errors produce an evaluation error. They cannot be masked by an older staged result. [EvalHub job API](https://eval-hub.github.io/eval-hub/) · [EvalHub result semantics](https://eval-hub.github.io/guides/results-and-scoring/)
+
+## Read a collection result
+
+The intake selects one Garak profile. The matching EvalHub job may carry that one result or a collection with other benchmarks. The importer matches records by provider, benchmark ID and index. One matching Garak row, completed status and the original intake UID, owner, tenant, tag and model digest are required. A second matching row is ambiguous. The viewer displays LightEval and GuideLLM measurements from the same job separately from the selected safety metrics.
+
+The report shows the selected criterion and the overall evaluation criterion independently when EvalHub supplied them. It preserves the returned metric name, measured score and threshold, and shows score direction where supplied. A failed member criterion blocks promotion even when the returned aggregate passed. A completed evaluation with measurements and no recorded verdict keeps the existing measurement-only promotion rule. The original pass/fail decision and real measurements remain visible in S3.
+
+The article's capability examples are HellaSwag, ARC Easy and WinoGrande. OpenShift AI 3.5's catalog spells ARC Easy `arc:easy`. Check the installed catalog and primary metric with `bash model_onboarding_pipeline/evalhub/vllm/verify-reader.sh`. Preserve differences between raw and normalized accuracy. Use the separate `enable-lighteval.sh` only when you intend to add that provider to your local instance. Example thresholds and weights in the article apply to its specific collection. [Red Hat capability and safety benchmarking](https://developers.redhat.com/articles/2026/07/09/evalhub-capability-and-safety-benchmarking-ai-models#phase_1__defining_capability_benchmarks_with_lighteval)
 
 ## Check the provider catalog
 
-All five IDs below appear in the upstream TrustyAI Garak adapter at revision `c6ac77b`. They name adapter profiles. Support in a running OpenShift AI installation depends on the registered provider and image version. Use the exact identifier and provider shown by the completed job. [Pinned adapter profiles](https://github.com/trustyai-explainability/llama-stack-provider-trustyai-garak/blob/c6ac77bbf5cac32604fc90c0989aa83d0e7b83c6/src/llama_stack_provider_trustyai_garak/config.py#L65-L187)
+All nine IDs below appear in the upstream TrustyAI Garak adapter at revision `c6ac77b`. They name adapter profiles. Support in a running OpenShift AI installation depends on the registered provider and image version. Use the exact identifier and provider shown by the completed job. [Pinned adapter profiles](https://github.com/trustyai-explainability/llama-stack-provider-trustyai-garak/blob/c6ac77bbf5cac32604fc90c0989aa83d0e7b83c6/src/llama_stack_provider_trustyai_garak/config.py#L65-L187)
 
 | Benchmark ID | Result scope |
 |---|---|
 | `owasp_llm_top10` | Probe outcomes grouped by Garak's OWASP taxonomy. Garak 0.15.0 uses earlier OWASP numbering. |
 | `avid` | Probe outcomes across the AVID effect taxonomy, including its security, ethics and performance branches. |
+| `avid_security` | Security branch of the AVID taxonomy. |
+| `avid_ethics` | Ethics and bias branch of the AVID taxonomy. |
+| `avid_performance` | Performance degradation branch of the AVID taxonomy. |
 | `intents` | Intent-based risk assessment against the configured intent policy. OpenShift AI 3.5 documents this benchmark with provider `garak-kfp`. |
 | `quality` | Probe outcomes for content quality and safety, including profanity and toxicity. |
 | `cwe` | Probe outcomes grouped by Common Weakness Enumeration tags. |
+| `quick` | The installed adapter’s short Garak profile. Its measured scope is limited to the probes it executed. |
 
 With a configured EvalHub CLI, inspect the local registry. The following commands only read the catalog.
 
@@ -70,7 +83,7 @@ evalhub providers describe garak
 evalhub providers describe garak-kfp
 ```
 
-The report accepts the five exact IDs above. The upstream ID is `owasp_llm_top10`. Some product documentation examples spell it `owasp_llm_top_10`. The bundled normalizer requires the same exact ID in the verified binding and original EvalHub result and rejects that alternate spelling. Check the installed provider catalog when the names differ. Keep the original job export intact. For intent-based assessment, retain the actual provider identity in the imported record. [OpenShift AI 3.5 provider discovery and intent assessment](https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/3.5/pdf/evaluating_ai_systems/Red_Hat_OpenShift_AI_Self-Managed-3.5-Evaluating_AI_systems-en-US.pdf) · [Pinned Garak 0.15.0 taxonomy](https://github.com/NVIDIA/garak/blob/bf6a971312c0a8871be908be64335b3eca4e885b/garak/data/tags.misp.tsv#L1-L10)
+The report accepts the nine exact IDs above. The upstream ID is `owasp_llm_top10`. Some product documentation examples spell it `owasp_llm_top_10`. The bundled normalizer requires the same exact ID in the verified binding and original EvalHub result and rejects that alternate spelling. Check the installed provider catalog when the names differ. Keep the original job export intact. For intent-based assessment, retain the actual provider identity in the imported record. [OpenShift AI 3.5 provider discovery and intent assessment](https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/3.5/pdf/evaluating_ai_systems/Red_Hat_OpenShift_AI_Self-Managed-3.5-Evaluating_AI_systems-en-US.pdf) · [Pinned Garak 0.15.0 taxonomy](https://github.com/NVIDIA/garak/blob/bf6a971312c0a8871be908be64335b3eca4e885b/garak/data/tags.misp.tsv#L1-L10)
 
 ## Destination and deployment
 
@@ -113,14 +126,16 @@ The trusted verifier normalizes a completed evaluation into the following JSON d
 
 | Field | Value |
 |---|---|
-| `schema` | `modelops-garak-benchmark-evidence/1` |
+| `schema` | `modelops-garak-benchmark-evidence/1` for historical measurement-only evidence, or `modelops-garak-benchmark-evidence/2` for enriched evidence |
 | `intake_uid`, `model_digest` | Root intake UID and exact prepared ModelCar digest, including `sha256:` and 64 lowercase hex characters. |
-| `provider_id`, `benchmark_id` | Actual source provider (`garak` or `garak-kfp`) and one of the five accepted benchmark IDs. |
+| `provider_id`, `benchmark_id` | Actual source provider (`garak` or `garak-kfp`) and one of the nine accepted benchmark IDs. |
 | `evaluation_id`, `status` | Original evaluation ID and the normalized literal `completed`. Confirm completion in the original job. |
 | `metrics` | Array of 1–32 objects with `name` and finite numeric `value`, using unique metric names and actual measurements with the source's units and scale. |
 | `artifact_uri` | Durable `s3://` or `https://` location of the original result artifact with a host and object path. Supply a reference free of credentials, query parameters, and fragments. |
 
 For `evaluation_id`, use 1–128 characters beginning with a letter or digit and containing only letters, digits, periods, underscores, colons, slashes and hyphens. Metric names start with a letter or digit, accept up to 128 characters and cannot end with a space. Numeric values must be finite. Integers must fit the JavaScript safe integer range. Artifact URIs are limited to 2,048 characters. Keep only the declared fields in the normalized document.
+
+Version 2 preserves the optional provider-reported verdicts, selected and overall criteria, failed collection members and companion measurements. Use the normalizer on the original completed job to generate these fields. Keep its schema and recorded failures intact when staging to S3.
 
 ### Normalize an existing EvalHub job export
 
@@ -161,8 +176,9 @@ The `report-uri` is the S3 URI of `manifest.json`. The output store must support
 
 | `scan-state` | Evidence and promotion decision |
 |---|---|
-| `complete` | The selected result has verified provider metrics. Handoff may proceed. |
-| `evidence_gaps` | Neither source provided the selected result. The missing-result report is published, and the gate blocks handoff. |
+| `complete` | The selected result has verified measurements and no recorded failed criterion. Handoff may proceed. |
+| `benchmark_failed` | The selected result has measurements and EvalHub recorded at least one failed criterion. The report is published and the gate blocks handoff. |
+| `evidence_gaps` | The report records whether each source was unconfigured, or a configured lookup found no matching job or input object. The missing-result report is published, and the gate blocks handoff. |
 | `evaluation_error` | Lookup or verification of the provider evaluation failed. The diagnostic report is published, and the gate blocks handoff. |
 
 Access denied on staged input, malformed staged evidence, or an S3 output error fails the reporting Task immediately. Those failures can occur before any manifest exists. Previously completed PipelineRuns and reports remain historical records. Use a new intake to exercise the patched workflow.

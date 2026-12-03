@@ -143,7 +143,7 @@ oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/mod
 oc apply -n vllm -f model_onboarding_pipeline/model-intake-pipeline/dispatcher/dispatcher.yaml
 ```
 
-`deploy-all.sh` also imports pinned helper images, configures the dispatcher, installs the five-benchmark report Task and retains the legacy OWASP scanner image for explicit older callers. It applies the Task definitions above in the correct order.
+`deploy-all.sh` also imports pinned helper images, configures the dispatcher, installs the Garak report Task and retains the legacy OWASP scanner image for explicit older callers. It applies the Task definitions above in the correct order.
 
 For an incremental update to an existing live Pipeline, install the report Task first, then use `skills/update-modelops-garak-benchmarks/scripts/install_root_pipeline.py <namespace> <checkout>` without `--apply`. Review the resourceVersion-guarded server dry run; add `--apply` only after it succeeds. This preserves site-specific Pipeline parameters. Avoid applying the full sample Pipeline over an existing configured Pipeline.
 
@@ -166,7 +166,7 @@ Manual alternative:
 oc create -n vllm -f model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipelinerun.yaml
 ```
 
-`generateName` requires `oc create` (`oc apply` is rejected). The root sample run keeps `run-garak-benchmarks: 'false'`. To require a completed evaluation, set `run-garak-benchmarks` to `"true"` and choose one `garak-benchmark-id` from `owasp_llm_top10`, `avid`, `intents`, `quality` and `cwe`. The reporter matches a trusted EvalHub job or staged result. The verification Task checks its completion state before promotion handoff. Explicit older PipelineRun clients may still use `run-garak-owasp` and `garak-owasp-profiles`. After verified ModelCar publication and handoff, the dispatcher starts `model-intake-promotion`; the approval gate remains human-controlled.
+`generateName` requires `oc create` (`oc apply` is rejected). The root sample run keeps `run-garak-benchmarks: 'false'`. To require a completed evaluation, set `run-garak-benchmarks` to `"true"` and choose one `garak-benchmark-id` from `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick`. The reporter matches a trusted EvalHub job or staged result. The verification Task checks its completion state before promotion handoff. Explicit older PipelineRun clients may still use `run-garak-owasp` and `garak-owasp-profiles`. After verified ModelCar publication and handoff, the dispatcher starts `model-intake-promotion`; the approval gate remains human-controlled.
 
 Monitor:
 

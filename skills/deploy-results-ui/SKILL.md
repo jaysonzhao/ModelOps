@@ -10,7 +10,7 @@ Deploys a Flask web application that reads pipeline artifacts from MinIO and ren
 
 - A landing page listing Garak, NeMo Guardrails, and GuideLLM result files (no `?file=` required)
 - Garak security-scan summaries (`security-scan-results`)
-- Manifest-verified reports for the current `owasp_llm_top10`, `avid`, `intents`, `quality`, and `cwe` benchmark choices, including explicit missing-result rows and original evaluation attribution
+- Manifest-verified reports for the current `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick` benchmark choices, including explicit missing-result rows and original evaluation attribution
 - Historical OWASP 2025 risk reports for older direct PipelineRun callers
 - NeMo Guardrails prompt_injection reports (`security-scan-results`)
 - OpenShift domain Q&A token-F1 reports (`benchmark-results`)

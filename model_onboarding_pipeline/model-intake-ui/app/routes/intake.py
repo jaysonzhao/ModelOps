@@ -225,7 +225,7 @@ def submit():
         legacy = request.form.getlist("garak-benchmark-ids")
         values = {value.strip() for value in current + legacy if value.strip()}
         if len(current) > 1 or len(legacy) > 1 or len(values) != 1 or not values.issubset(GARAK_BENCHMARKS):
-            field_errors.append(("garak-benchmark-id", "Select exactly one of the five listed Garak benchmark IDs."))
+            field_errors.append(("garak-benchmark-id", "Select one Garak benchmark ID from the list."))
         else:
             form_data["garak-benchmark-id"] = values.pop()
 

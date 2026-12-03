@@ -28,7 +28,7 @@ bash verify-reader.sh
 
 Setup creates the `modelops-evalhub-clients` project when needed. A RoleBinding in `vllm` grants its dedicated reader account `get` and `list` on EvalHub evaluations and providers. Placing this identity in the client project avoids the operator's default admin grant to service accounts in the single-tenant server's project. Setup checks the issued token's actual permissions and lifetime before writing the Secret.
 
-The report Task consumes `vllm/modelops-garak-evalhub-reader` directly. It gets `url=https://evalhub.vllm.svc:8443`, `tenant=vllm`, `owner`, `token`, `ca.crt` and `pollTimeoutSeconds`. The CA comes from OpenShift service CA injection. The verifier reads this same Secret inside `vllm`, checks the Garak catalog for each of the five IDs, lists the configured owner's jobs and verifies one detail when available. Zero jobs is a successful connectivity check. The optional staged-result S3 source is unnecessary for a matching live EvalHub job.
+The report Task consumes `vllm/modelops-garak-evalhub-reader` directly. It gets `url=https://evalhub.vllm.svc:8443`, `tenant=vllm`, `owner`, `token`, `ca.crt`, `pollTimeoutSeconds` and optional `discoveryTimeoutSeconds`. The CA comes from OpenShift service CA injection. The verifier reads this same Secret inside `vllm`, checks the Garak catalog for each of the nine IDs, lists the configured owner's jobs and verifies one detail when available. Zero jobs is a successful connectivity check. The optional staged-result S3 source is unnecessary for a matching live EvalHub job.
 
 By default, setup installs `modelops-evalhub-reader-refresh`, a CronJob in `modelops-evalhub-clients`. Every ten minutes it requests a two-hour reader token and refreshes the token and service CA in the same Secret. The API server sets the actual expiry. Setup verifies that the issued lifetime covers the poll timeout plus a renewal margin. New report pods read the current credential. A running report keeps the token it started with.
 
@@ -47,9 +47,11 @@ Expect a concrete `evaluation-id` and `verified-probe = test.Blank`. The fixed f
 
 ## 4. Verify the report for an actual model
 
-Set `EVALUATION_OWNER` to the **actual model evaluation producer** and rerun `bash configure-reader.sh`. Keep the UI opt-in disabled by default. For a new intake with reporting enabled, select one of `owasp_llm_top10`, `avid`, `intents`, `quality` or `cwe`. Use the verifier's catalog output to establish which IDs the deployed provider advertises. Your attachment lists `garak`; it does not list `garak-kfp`.
+Set `EVALUATION_OWNER` to the **actual model evaluation producer** and rerun `bash configure-reader.sh`. Keep the UI opt-in disabled by default. For a new intake with reporting enabled, select one of `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe` or `quick`. Use the verifier's catalog output to establish which IDs the deployed provider advertises. Your attachment lists `garak`; it does not list `garak-kfp`.
 
-The existing production Task imports an evaluation. The selected benchmark must be registered by your evaluation workflow in this EvalHub instance **before the first report lookup**. The Task can wait for a matching running job to complete. On the first lookup, an empty result moves directly to its optional staged source. A new job in a different instance, a different owner, or a job created after that first lookup will not supply this intake's report.
+The production Task imports the selected result from an existing job or collection in this EvalHub instance. Configure `DISCOVERY_TIMEOUT_SECONDS` when running `configure-reader.sh` to allow a late registration. Setup defaults to 90 seconds or the total poll timeout, whichever is shorter. A Secret without the optional key keeps the immediate lookup. The discovery and completion waits share the same total time budget. When discovery expires with zero matches, the reporter checks the staged source. A matching job still requires a producer.
+
+The verifier also shows installed LightEval capability IDs and primary metrics. For an instance with an explicit provider list, run `bash enable-lighteval.sh` if you want to add LightEval. The command preserves existing providers. Verify the catalog again after activation.
 
 ```bash
 bash trace-intake.sh YOUR_ROOT_PIPELINERUN_NAME
@@ -68,7 +70,7 @@ Use the original run's UID and the `prepare-modelcar` digest printed by the trac
 | `evaluation_error` | Check for an authorization error, duplicate jobs, a failed job, timeout, provenance mismatch, or unavailable numeric results. |
 | Report Task fails with no S3 URI | Inspect its condition/logs and the output credentials in `scan-s3-credentials` plus `S3_SECURITY_BUCKET` in `s3-creds`. The output store must support conditional put and readback. |
 
-A successful report upload returns an S3 `report-uri` ending in `manifest.json`. The existing reporter verifies `summary.json` and `report.html` before publishing that manifest. The `scan-state` tells you what the uploaded report contains. `complete` means measured results. `evidence_gaps` and `evaluation_error` can also produce an uploaded report and block promotion. In the results UI, open the intake's recorded report URI. Earlier PipelineRuns retain their original result.
+A successful report upload returns an S3 `report-uri` ending in `manifest.json`. The existing reporter verifies `summary.json` and `report.html` before publishing that manifest. The `scan-state` tells you what the uploaded report contains. `complete` means measured results. `benchmark_failed` means EvalHub recorded a failed criterion on the selected result, another member or the evaluation as a whole. This state, `evidence_gaps` and `evaluation_error` publish diagnostic reports and block promotion. In the results UI, open the intake's recorded report URI. Earlier PipelineRuns retain their original result.
 
 ## Source versions
 

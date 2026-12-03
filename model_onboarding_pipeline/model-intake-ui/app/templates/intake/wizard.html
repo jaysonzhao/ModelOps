@@ -201,8 +201,8 @@
         <div class="form-group">
             <label><input type="checkbox" name="run-garak-benchmarks" value="true"
                 aria-describedby="garak-benchmark-hint" {% if defaults.get('run-garak-benchmarks') == 'true' %}checked{% endif %}>
-                Garak benchmark report</label>
-            <p id="garak-benchmark-hint" class="form-hint">Tekton reads the matching registered EvalHub job or staged result and uploads a report to S3. The evaluation runs separately.</p>
+                Import a Garak benchmark result</label>
+            <p id="garak-benchmark-hint" class="form-hint">Register the model evaluation in EvalHub, or stage its completed result in S3. Missing evidence or a failed EvalHub criterion blocks promotion.</p>
             <input type="hidden" name="garak-benchmark-id-present" value="true">
             <div class="garak-benchmark-field">
                 <label for="garak-benchmark-id">Benchmark ID</label>
@@ -286,7 +286,7 @@
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Lifecycle Profile</td><td id="review-profile">{{ defaults.get('lifecycle-profile') or '—' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Promotion Path</td><td id="review-promotions">{{ defaults.get('sandbox-namespace', 'vllm') }} → {{ defaults.get('promotion-namespace-0', 'vllm-staging') }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Access</td><td id="review-access">{{ defaults.get('authorized-viewers') or '(not set)' }}</td></tr>
-                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Garak benchmark report</td><td id="review-benchmarks">{{ 'Requested' if defaults.get('run-garak-benchmarks') == 'true' else 'Off' }}</td></tr>
+                    <tr><td style="font-weight:600;padding:4px 16px 4px 0">Import Garak result</td><td id="review-benchmarks">{{ 'Requested' if defaults.get('run-garak-benchmarks') == 'true' else 'Off' }}</td></tr>
                     <tr><td style="font-weight:600;padding:4px 16px 4px 0">Benchmark ID</td><td id="review-benchmark-id">—</td></tr>
                 </table>
             </div>

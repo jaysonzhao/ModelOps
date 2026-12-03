@@ -52,6 +52,9 @@ spec:
     - name: EVALHUB_READER_POLL_TIMEOUT_SECONDS
       valueFrom:
         secretKeyRef: {name: modelops-garak-evalhub-reader, key: pollTimeoutSeconds, optional: true}
+    - name: EVALHUB_READER_DISCOVERY_TIMEOUT_SECONDS
+      valueFrom:
+        secretKeyRef: {name: modelops-garak-evalhub-reader, key: discoveryTimeoutSeconds, optional: true}
     - name: SOURCE_BUCKET
       valueFrom:
         secretKeyRef: {name: modelops-garak-benchmark-source, key: bucket, optional: true}

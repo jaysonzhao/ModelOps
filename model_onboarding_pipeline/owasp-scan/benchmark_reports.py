@@ -11,9 +11,11 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-BENCHMARKS = ("owasp_llm_top10", "avid", "intents", "quality", "cwe")
+BENCHMARKS = ("owasp_llm_top10", "avid", "avid_security", "avid_ethics", "avid_performance",
+              "intents", "quality", "cwe", "quick")
 PROVIDERS = ("garak", "garak-kfp")
 INPUT_SCHEMA = "modelops-garak-benchmark-evidence/1"
+INPUT_SCHEMA_V2 = "modelops-garak-benchmark-evidence/2"
 SUMMARY_SCHEMA = "modelops-garak-benchmark-report/1"
 MANIFEST_SCHEMA = "modelops-garak-benchmark-manifest/1"
 MAX_INPUT_BYTES = 128 * 1024
@@ -22,6 +24,14 @@ UID = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 EVALUATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 METRIC_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _./:%()-]{0,127}")
+COMPANION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/|\-]{0,127}")
+PROVIDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+SOURCE_MESSAGES = {
+    "evalhub": {"unconfigured": "The EvalHub reader was not configured.",
+                "no_match": "EvalHub returned no job for the intake tag and configured owner at lookup time."},
+    "staged_s3": {"unconfigured": "The staged S3 input was not configured.",
+                  "object_missing": "The configured S3 input bucket had no staged object for this intake and benchmark."},
+}
 
 
 class ReportError(ValueError):
@@ -64,7 +74,23 @@ def artifact_reference(value):
     return value
 
 
-def reported_row(data, intake, digest, benchmark):
+def valid_number(value):
+    return (type(value) is int and abs(value) <= MAX_SAFE_INTEGER) or (type(value) is float and math.isfinite(value))
+
+
+def validate_metrics(metrics):
+    require(isinstance(metrics, list) and 1 <= len(metrics) <= 32, "Expected 1 to 32 numeric benchmark metrics.")
+    names = set()
+    for metric in metrics:
+        require(isinstance(metric, dict) and set(metric) == {"name", "value"}, "Invalid benchmark metric fields.")
+        name, value = metric["name"], metric["value"]
+        require(isinstance(name, str) and METRIC_NAME.fullmatch(name) and name == name.rstrip() and name not in names,
+                "Invalid or duplicate benchmark metric name.")
+        require(valid_number(value), "Invalid numeric benchmark metric.")
+        names.add(name)
+
+
+def reported_row(data, intake, digest, benchmark, *, live=False):
     require(isinstance(intake, str) and UID.fullmatch(intake) and isinstance(digest, str) and DIGEST.fullmatch(digest)
             and benchmark in BENCHMARKS, "Invalid expected benchmark evidence identity.")
     require(isinstance(data, bytes) and 0 < len(data) <= MAX_INPUT_BYTES, "Invalid benchmark input size.")
@@ -74,26 +100,70 @@ def reported_row(data, intake, digest, benchmark):
         raise ReportError("Invalid benchmark evidence JSON.") from None
     fields = {"schema", "intake_uid", "model_digest", "provider_id", "benchmark_id",
               "evaluation_id", "status", "metrics", "artifact_uri"}
-    require(type(doc) is dict and set(doc) == fields, "Benchmark evidence has missing or unexpected fields.")
-    require(doc["schema"] == INPUT_SCHEMA and doc["intake_uid"] == intake and doc["model_digest"] == digest
-            and doc["benchmark_id"] == benchmark, "Benchmark evidence has the wrong schema, intake, digest or benchmark.")
+    require(type(doc) is dict and doc.get("schema") in (INPUT_SCHEMA, INPUT_SCHEMA_V2), "Invalid benchmark evidence schema.")
+    optional = set()
+    if live or doc["schema"] == INPUT_SCHEMA_V2:
+        optional = {"benchmark_verdict", "evaluation_verdict", "selected_criterion", "evaluation_criterion",
+                    "companion_results", "failed_benchmarks"}
+    require(fields <= doc.keys() <= fields | optional,
+            "Benchmark evidence has missing or unexpected fields.")
+    require(doc["intake_uid"] == intake and doc["model_digest"] == digest and doc["benchmark_id"] == benchmark,
+            "Benchmark evidence has the wrong intake, digest or benchmark.")
     require(doc["provider_id"] in PROVIDERS and doc["status"] == "completed",
             "This input must describe a completed evaluation from a supported Garak provider.")
     require(isinstance(doc["evaluation_id"], str) and EVALUATION_ID.fullmatch(doc["evaluation_id"]),
             "Invalid benchmark evaluation ID.")
-    metrics = doc["metrics"]
-    require(isinstance(metrics, list) and 1 <= len(metrics) <= 32, "Expected 1 to 32 numeric benchmark metrics.")
-    names = set()
-    for metric in metrics:
-        require(isinstance(metric, dict) and set(metric) == {"name", "value"}, "Invalid benchmark metric fields.")
-        name, value = metric["name"], metric["value"]
-        require(isinstance(name, str) and METRIC_NAME.fullmatch(name) and name == name.rstrip() and name not in names,
-                "Invalid or duplicate benchmark metric name.")
-        require((type(value) is int and abs(value) <= MAX_SAFE_INTEGER) or
-                (type(value) is float and math.isfinite(value)), "Invalid numeric benchmark metric.")
-        names.add(name)
-    return {"benchmark_id": benchmark, "status": "reported", "provider_id": doc["provider_id"],
-            "evaluation_id": doc["evaluation_id"], "metrics": metrics, "artifact_uri": artifact_reference(doc["artifact_uri"])}
+    validate_metrics(doc["metrics"])
+    row = {"benchmark_id": benchmark, "status": "reported", "provider_id": doc["provider_id"],
+           "evaluation_id": doc["evaluation_id"], "metrics": doc["metrics"],
+           "artifact_uri": artifact_reference(doc["artifact_uri"])}
+    for field in ("benchmark_verdict", "evaluation_verdict"):
+        if field in doc:
+            require(doc[field] in ("passed", "failed"), "Invalid EvalHub verdict.")
+            row[field] = doc[field]
+    for field, verdict in (("selected_criterion", "benchmark_verdict"), ("evaluation_criterion", "evaluation_verdict")):
+        if field not in doc:
+            continue
+        criterion = doc[field]
+        require(verdict in row and isinstance(criterion, dict) and valid_number(criterion.get("score"))
+                and valid_number(criterion.get("threshold")), "Invalid scored criterion.")
+        if field == "selected_criterion":
+            name = criterion.get("metric")
+            require({"score", "threshold", "metric"} <= criterion.keys() <= {"score", "threshold", "metric", "lower_is_better"}
+                    and isinstance(name, str) and METRIC_NAME.fullmatch(name) and name == name.rstrip()
+                    and ("lower_is_better" not in criterion or type(criterion["lower_is_better"]) is bool),
+                    "Invalid selected benchmark criterion.")
+        else:
+            require(set(criterion) == {"score", "threshold"}, "Invalid evaluation criterion fields.")
+        row[field] = criterion
+    if "companion_results" in doc:
+        companions = doc["companion_results"]
+        require(isinstance(companions, list) and 1 <= len(companions) <= 32, "Invalid number of companion benchmarks.")
+        seen = set()
+        for item in companions:
+            require(isinstance(item, dict) and set(item) == {"provider_id", "benchmark_id", "metrics"},
+                    "Invalid companion benchmark fields.")
+            provider, identifier = item["provider_id"], item["benchmark_id"]
+            require(provider in ("lighteval", "guidellm") and isinstance(identifier, str)
+                    and COMPANION_ID.fullmatch(identifier) and (provider, identifier) not in seen,
+                    "Invalid or duplicate companion benchmark.")
+            validate_metrics(item["metrics"])
+            seen.add((provider, identifier))
+        row["companion_results"] = companions
+    if "failed_benchmarks" in doc:
+        failures = doc["failed_benchmarks"]
+        require(isinstance(failures, list) and 1 <= len(failures) <= 32, "Invalid number of failed benchmarks.")
+        seen = set()
+        for item in failures:
+            require(isinstance(item, dict) and set(item) == {"provider_id", "benchmark_id"},
+                    "Invalid failed benchmark fields.")
+            provider, identifier = item["provider_id"], item["benchmark_id"]
+            require(isinstance(provider, str) and PROVIDER_ID.fullmatch(provider) and isinstance(identifier, str)
+                    and COMPANION_ID.fullmatch(identifier) and (provider, identifier) not in seen,
+                    "Invalid or duplicate failed benchmark.")
+            seen.add((provider, identifier))
+        row["failed_benchmarks"] = failures
+    return row
 
 
 def read_bytes(obj, limit):
@@ -105,11 +175,12 @@ def read_bytes(obj, limit):
         return data
 
 
-def staged_row(intake, digest, benchmark):
+def staged_row(intake, digest, benchmark, evalhub_check):
     from botocore.exceptions import ClientError
 
     source_config = [os.environ.get(name, "") for name in (
         "SOURCE_BUCKET", "SOURCE_ENDPOINT", "SOURCE_ACCESS_KEY", "SOURCE_SECRET_KEY", "SOURCE_SESSION_TOKEN")]
+    s3_check = "unconfigured"
     if any(source_config):
         bucket, endpoint, access, secret, token = source_config
         require(bucket, "Missing benchmark S3 source bucket.")
@@ -120,12 +191,16 @@ def staged_row(intake, digest, benchmark):
             except ClientError as exc:
                 if exc.response.get("Error", {}).get("Code") != "NoSuchKey":
                     raise ReportError(f"Cannot read the source for {benchmark}. Check the bucket and reader access.") from None
+                s3_check = "object_missing"
             else:
                 return dict(reported_row(read_bytes(obj, MAX_INPUT_BYTES), intake, digest, benchmark), source="staged")
-    return {"benchmark_id": benchmark, "status": "missing"}
+    checks = {"evalhub": evalhub_check, "staged_s3": s3_check}
+    reason = " ".join(SOURCE_MESSAGES[source][status] for source, status in checks.items())
+    return {"benchmark_id": benchmark, "status": "missing", "source_checks": checks, "reason": reason}
 
 
 def evaluation_row(intake, digest, benchmark):
+    evalhub_check = "unconfigured"
     if any(os.environ.get("EVALHUB_READER_" + key) for key in ("URL", "TOKEN", "TENANT", "OWNER", "CA", "POLL_TIMEOUT_SECONDS")):
         from evalhub_reader import ERROR_REASONS, EvaluationReadError, read_completed_benchmark
 
@@ -136,11 +211,26 @@ def evaluation_row(intake, digest, benchmark):
             return {"benchmark_id": benchmark, "status": "evaluation_error", "reason": reason}
         if doc is not None:
             try:
-                return dict(reported_row(json_bytes(doc), intake, digest, benchmark), source="evalhub")
+                return dict(reported_row(json_bytes(doc), intake, digest, benchmark, live=True), source="evalhub")
             except (ValueError, TypeError, RecursionError):
                 return {"benchmark_id": benchmark, "status": "evaluation_error",
                         "reason": "EvalHub returned an invalid benchmark result."}
-    return staged_row(intake, digest, benchmark)
+        evalhub_check = "no_match"
+    return staged_row(intake, digest, benchmark, evalhub_check)
+
+
+def metric_html(metrics):
+    return "<br>".join(f'{html.escape(m["name"])}: {m["value"]}' for m in metrics)
+
+
+def criterion_html(criterion):
+    if criterion is None:
+        return ""
+    label = html.escape(criterion.get("metric", "Score"))
+    detail = f'{label} {criterion["score"]}, threshold {criterion["threshold"]}'
+    if "lower_is_better" in criterion:
+        detail += ", lower is better" if criterion["lower_is_better"] else ", higher is better"
+    return " (" + detail + ")"
 
 
 def render_html(report):
@@ -148,15 +238,27 @@ def render_html(report):
     for item in report["rows"]:
         label = html.escape(item["benchmark_id"])
         if item["status"] == "missing":
-            rows.append(f'<tr><th>{label}</th><td>Missing completed evaluation</td><td>—</td><td>—</td></tr>')
+            rows.append(f'<tr><th>{label}</th><td>Missing completed evaluation</td><td>—</td>'
+                        f'<td>{html.escape(item.get("reason", ""))}</td></tr>')
             continue
         if item["status"] == "evaluation_error":
             rows.append(f'<tr><th>{label}</th><td>Evaluation error</td><td>—</td><td>{html.escape(item["reason"])}</td></tr>')
             continue
         ref = html.escape(item["artifact_uri"])
-        numbers = "<br>".join(f'{html.escape(m["name"])}: {m["value"]}' for m in item["metrics"])
+        numbers = metric_html(item["metrics"])
         attribution = html.escape(item["source"] + " / " + item["provider_id"] + " / " + item["evaluation_id"])
-        rows.append(f'<tr><th>{label}</th><td>Reported</td><td>{numbers}</td><td>{attribution}<br>{ref}</td></tr>')
+        verdict = html.escape(item.get("benchmark_verdict", "unavailable")) + criterion_html(item.get("selected_criterion"))
+        job_verdict = html.escape(item.get("evaluation_verdict", "unavailable")) + criterion_html(item.get("evaluation_criterion"))
+        rows.append(f'<tr><th>{label}</th><td>Completed<br>Benchmark verdict: {verdict}<br>'
+                    f'Evaluation verdict: {job_verdict}</td><td>{numbers}</td><td>{attribution}<br>{ref}</td></tr>')
+        for extra in item.get("companion_results", []):
+            scope = "Capability" if extra["provider_id"] == "lighteval" else "Performance"
+            rows.append(f'<tr><th>{html.escape(extra["benchmark_id"])}</th><td>{scope} measurement</td>'
+                        f'<td>{metric_html(extra["metrics"])}</td><td>{html.escape(extra["provider_id"])} / '
+                        f'{html.escape(item["evaluation_id"])}</td></tr>')
+        if item.get("failed_benchmarks"):
+            names = ", ".join(html.escape(f'{x["provider_id"]}/{x["benchmark_id"]}') for x in item["failed_benchmarks"])
+            rows.append(f'<tr><th>Failed benchmark criteria</th><td colspan="3">{names}</td></tr>')
     return ('<!doctype html><html lang="en"><meta charset="utf-8"><title>Garak benchmark report</title>'
             '<h1>Garak benchmark report</h1><p>ModelCar ' + html.escape(report["model_digest"]) +
             '</p><table><thead><tr><th>Benchmark</th><th>Status</th><th>Metrics</th><th>Evaluation and source</th>'
@@ -230,6 +332,8 @@ def main():
     print(f"Looking for completed Garak benchmark {benchmark} for intake {intake}.", flush=True)
     row = evaluation_row(intake, digest, benchmark)
     state = {"reported": "complete", "missing": "evidence_gaps", "evaluation_error": "evaluation_error"}[row["status"]]
+    if row.get("failed_benchmarks") or "failed" in (row.get("benchmark_verdict"), row.get("evaluation_verdict")):
+        state = "benchmark_failed"
     identity = {"intake_uid": intake, "taskrun_uid": task, "model_digest": digest,
                 "provider_family": "garak", "selected_benchmarks": [benchmark], "state": state}
     summary = dict(identity, schema=SUMMARY_SCHEMA, rows=[row])
@@ -245,6 +349,11 @@ def main():
     state_result.write_text(state, encoding="utf-8")
     result.write_text(uri, encoding="utf-8")
     detail = row["status"] if "source" not in row else f'{row["source"]} job {row["evaluation_id"]}'
+    for field in ("benchmark_verdict", "evaluation_verdict"):
+        if field in row:
+            detail += f' {field}={row[field]}'
+    if row.get("failed_benchmarks"):
+        detail += " failed criteria: " + ", ".join(f'{x["provider_id"]}/{x["benchmark_id"]}' for x in row["failed_benchmarks"])
     if "reason" in row:
         detail += f' ({row["reason"]})'
     print(f"Benchmark {benchmark}: {detail}. scan-state={state}. Verified manifest: {uri}", flush=True)

@@ -1272,24 +1272,50 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             });
         }
 
+        function benchmarkMetrics(metrics) {
+            return metrics.map(metric => `<div>${esc(metric.name)}: ${esc(metric.value)}</div>`).join('');
+        }
+
+        function benchmarkCriterion(criterion) {
+            if (!criterion) return '';
+            const metric = criterion.metric ? esc(criterion.metric) + ' · ' : '';
+            const direction = criterion.lower_is_better === true ? ' · lower is better'
+                : criterion.lower_is_better === false ? ' · higher is better' : '';
+            return `<small>${metric}Score ${esc(criterion.score)} · threshold ${esc(criterion.threshold)}${direction}</small>`;
+        }
+
         function renderBenchmarkRows(rows) {
             if (!Array.isArray(rows)) return '';
             const body = rows.map(row => {
                 if (row.status === 'missing') {
-                    return `<tr><td>${esc(row.benchmark_id)}</td><td>Missing result</td><td>—</td><td>—</td></tr>`;
+                    return `<tr><td>${esc(row.benchmark_id)}</td><td>Missing result</td><td>—</td><td>${esc(row.reason || '—')}</td></tr>`;
                 }
                 if (row.status === 'evaluation_error') {
                     return `<tr><td>${esc(row.benchmark_id)}</td><td>Evaluation error</td><td>—</td><td>${esc(row.reason)}</td></tr>`;
                 }
                 const source = {evalhub: 'Registered EvalHub job', staged: 'Staged evidence'}[row.source];
-                const metrics = row.metrics.map(metric =>
-                    `<div>${esc(metric.name)}: ${esc(metric.value)}</div>`).join('');
-                return `<tr><td>${esc(row.benchmark_id)}</td><td>Reported</td><td>${metrics}</td>
-                    <td>${source ? `<strong>${source}</strong><br>` : ''}${esc(row.provider_id)} · ${esc(row.evaluation_id)}<small>${esc(row.artifact_uri)}</small></td></tr>`;
+                const selected = row.benchmark_verdict
+                    ? passBadge(row.benchmark_verdict === 'passed') : 'Measured · no benchmark verdict';
+                const jobVerdict = row.evaluation_verdict
+                    ? `<small>Overall EvalHub verdict ${passBadge(row.evaluation_verdict === 'passed')}</small>${benchmarkCriterion(row.evaluation_criterion)}` : '';
+                const failed = (row.failed_benchmarks || []).map(entry =>
+                    `<div>${esc(entry.provider_id)} · ${esc(entry.benchmark_id)}</div>`).join('');
+                return `<tr><td>${esc(row.benchmark_id)}</td><td>${selected}${benchmarkCriterion(row.selected_criterion)}</td><td>${benchmarkMetrics(row.metrics)}</td>
+                    <td>${source ? `<strong>${source}</strong><br>` : ''}${esc(row.provider_id)} · ${esc(row.evaluation_id)}
+                    <small>${esc(row.artifact_uri)}</small>${jobVerdict}
+                    ${failed ? `<strong>Benchmarks with failed criteria</strong>${failed}` : ''}</td></tr>`;
             }).join('');
-            return `<section class="card owasp-report"><h3>${rows.length === 1 ? 'Selected benchmark' : 'Selected benchmarks'}</h3>
-                <table aria-label="Garak benchmark results"><thead><tr><th>Benchmark</th><th>Status</th>
-                <th>Reported metrics</th><th>Evaluation and evidence</th></tr></thead><tbody>${body}</tbody></table></section>`;
+            const companions = rows.flatMap(row => (row.companion_results || []).map(entry => {
+                const label = entry.provider_id === 'lighteval' ? 'LightEval · capability' : 'GuideLLM · performance';
+                return `<tr><td>${label}</td><td>${esc(entry.benchmark_id)}</td><td>${benchmarkMetrics(entry.metrics)}</td>
+                    <td>${esc(row.evaluation_id)}</td></tr>`;
+            })).join('');
+            return `<section class="card owasp-report"><h3>${rows.length === 1 ? 'Selected Garak benchmark' : 'Selected Garak benchmarks'}</h3>
+                <table aria-label="Garak benchmark results"><thead><tr><th>Benchmark</th><th>Benchmark result</th>
+                <th>Reported metrics</th><th>Evaluation and evidence</th></tr></thead><tbody>${body}</tbody></table></section>
+                ${companions ? `<section class="card owasp-report"><h3>Other measurements from the same EvalHub job</h3>
+                <table aria-label="Capability and performance measurements"><thead><tr><th>Provider</th><th>Benchmark</th>
+                <th>Reported metrics</th><th>Evaluation ID</th></tr></thead><tbody>${companions}</tbody></table></section>` : ''}`;
         }
 
         function renderOwasp(rows, supplemental) {

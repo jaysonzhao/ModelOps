@@ -1,15 +1,69 @@
 ---
 name: update-modelops-garak-benchmarks
-description: Maintain ModelOps intake selection, Tekton import, S3 publication, and results viewing for the owasp_llm_top10, avid, intents, quality, and cwe Garak benchmarks.
+description: Maintain the nine single-selection Garak profiles across ModelOps intake UI, Tekton reporting, S3 evidence and the report viewer.
 ---
 
-# Maintain single-benchmark reporting
+# Maintain Garak profile reporting
 
-Keep benchmark reporting off by default. An enabled intake accepts exactly one of `owasp_llm_top10`, `avid`, `intents`, `quality` and `cwe`. All five follow the same retrieval, publication and promotion rules.
+Use this skill for the ModelOps intake reporting path. Preserve the default-off checkbox and exactly one selected profile:
 
-1. Keep the intake form, review screen, root `garak-benchmark-id`, Task input and report ID aligned. Support an old `garak-benchmark-ids` parameter carrying one ID. Historical reports may still contain several rows.
-2. Follow `model_onboarding_pipeline/garak-benchmarks/README.md` to match an existing EvalHub job or a verified staged record to the intake UID and prepared ModelCar digest.
-3. Build and install the updated reporter and verification Tasks. Rebuild the viewer and intake UI from the same checkout.
-4. From the repository root, use `python3 model_onboarding_pipeline/garak-benchmarks/upgrade-benchmark-pipeline.py <namespace>` for a server dry run. Add `--apply` for an authorized upgrade.
-5. Run the four test suites in `model-intake-ui/tests`, `garak-benchmarks/tests`, `owasp-scan/tests` and `results-ui/tests`. Run `model_onboarding_pipeline/garak-benchmarks/tests/check_single_publication.py` with the local HTTP S3 test dependency.
-6. Compare the selected ID against the published row, job ID, source and metric. A missing or errored result publishes a diagnostic and blocks handoff after cleanup. The S3 manifest is written last. Errors preventing verified publication fail the reporting Task.
+| Profile | EvalHub ID |
+|---|---|
+| OWASP LLM Top 10 | `owasp_llm_top10` |
+| AVID full taxonomy | `avid` |
+| AVID security | `avid_security` |
+| AVID ethics and bias | `avid_ethics` |
+| AVID performance degradation | `avid_performance` |
+| Intent based assessment | `intents` |
+| Output quality and safety | `quality` |
+| Common Weakness Enumeration | `cwe` |
+| Quick smoke profile | `quick` |
+
+The same ID must pass from the request form and review screen into `garak-benchmark-id`, the report Task, the S3 summary, and the viewer. Keep the legacy plural parameter compatible with one ID and preserve historical reports with multiple rows.
+
+## Evidence and report contract
+
+The production report Task **retrieves an existing EvalHub job or trusted staged export**. It does not start, cancel, or rerun Garak. The independent evaluation producer must register evidence with:
+
+- the root intake UID and prepared ModelCar digest in `custom.modelops_intake_uid` and `custom.modelops_model_digest`;
+- the exact tag `modelops-<root-uid>-<selected-profile>`;
+- the selected benchmark ID and its actual provider identity;
+- a completed job with numeric metrics.
+
+Set the reader Secret owner to the producer's exact EvalHub `resource.owner`. The report reader can wait up to the configured discovery interval for a new matching registration, then wait for a found job to finish within the total polling budget. If no job matches, the Task checks the optional staged S3 input and publishes a diagnostic report. A late job after lookup cannot repair an earlier report.
+
+The S3 report preserves the selected result, provider, job ID, metrics, evaluation collection members, aggregate and member criteria, and failed criteria. `benchmark_failed`, `evidence_gaps`, and `evaluation_error` are report outcomes that block the intake gate; verified publication errors fail the Task. The manifest is uploaded last after the summary and HTML have been read back and checked.
+
+## Update and verify
+
+1. Inspect the UI selector, review screen, Pipeline parameter, Task parameter, report schema, and viewer. Confirm all nine IDs are allowlisted and the checkbox defaults off. Verify the live provider catalog rather than assuming an ID is advertised.
+2. Configure the reader for the real evaluation producer. `EVALUATION_OWNER` must equal the actual `resource.owner`. `DISCOVERY_TIMEOUT_SECONDS=90` allows a producer to register after intake starts; choose a total polling timeout long enough for the profile.
+3. Run the component suites and publication round trip from the repository root:
+
+   ```bash
+   for component in garak-benchmarks owasp-scan model-intake-ui results-ui; do
+     python3 -m unittest discover -s "model_onboarding_pipeline/$component/tests" || exit 1
+   done
+   python3 model_onboarding_pipeline/garak-benchmarks/tests/check_single_publication.py
+   ```
+
+4. For an authorized deployment, use the repository rollout helper:
+
+   ```bash
+   bash skills/update-modelops-garak-benchmarks/scripts/rollout.sh vllm "$PWD"
+   EVALUATION_OWNER='system:serviceaccount:PROJECT:ACCOUNT' DISCOVERY_TIMEOUT_SECONDS=90 \
+     bash model_onboarding_pipeline/evalhub/vllm/configure-reader.sh
+   bash model_onboarding_pipeline/evalhub/vllm/verify-reader.sh
+   ```
+
+   The rollout rebuilds the viewer and intake UI, rebuilds and installs the reporter and verification Tasks, and updates the root intake Pipeline. It does not change the separate `model-intake-promotion` Pipeline. Preserve the root intake Pipeline's ModelCar publication and automatic handoff.
+
+5. For a live test, enable reporting and select exactly one ID. Capture the root PipelineRun UID and `prepare-modelcar` digest. Start the independent EvalHub producer early enough for the report Task to discover it. Verify the job owner, tenant, tag, ID, provider, UID, digest, and numeric results; then verify the TaskRun's S3 manifest URI and load that manifest through the deployed viewer. Keep measured results distinct from pass/fail criteria.
+
+For a bounded real `quick` probe, select `quick` and set the producer's Garak `probes` parameter to an installed probe such as `lmrc.Profanity`, with one generation and parallel attempt. The report Task only imports the result; it never runs that probe itself.
+
+## Intake-only tests
+
+If the test must stop before promotion, create a test-only copy of the root intake Pipeline with `create-promotion-handoff` and its handoff results removed. Do not modify or invoke the separate promotion Pipeline. Keep the PipelineRun, EvalHub result, and S3 report available for inspection. An expected failed benchmark criterion should block the intake gate while leaving the measured report visible.
+
+See `model_onboarding_pipeline/garak-benchmarks/README.md` for staged evidence formats and verification rules, and `model_onboarding_pipeline/evalhub/vllm/README.md` for reader setup and tracing.

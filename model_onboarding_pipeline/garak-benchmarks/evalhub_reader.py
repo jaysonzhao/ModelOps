@@ -3,7 +3,6 @@
 import hashlib
 import http.client
 import json
-import math
 import os
 import re
 import ssl
@@ -12,8 +11,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request
 
-from normalize_evalhub_result import normalize, parse_document
-from benchmark_reports import BENCHMARKS, DIGEST, METRIC_NAME, PROVIDERS, UID
+from normalize_evalhub_result import benchmark_identity, indexed_rows, normalize, parse_document
+from benchmark_reports import BENCHMARKS, COMPANION_ID, DIGEST, PROVIDERS, UID
 
 
 CONFIG_ERROR = "EvalHub reader configuration is invalid."
@@ -56,6 +55,8 @@ def configured_reader():
     check(all(c.isascii() and 33 <= ord(c) <= 126 for c in url + token + tenant + owner), CONFIG_ERROR)
     timeout = timeout or "1800"
     check(re.fullmatch(r"[0-9]{1,4}", timeout) and 1 <= int(timeout) <= 3600, CONFIG_ERROR)
+    discovery = os.environ.get("EVALHUB_READER_DISCOVERY_TIMEOUT_SECONDS") or "0"
+    check(re.fullmatch(r"[0-9]{1,3}", discovery) and int(discovery) <= 300, CONFIG_ERROR)
     try:
         origin = urlsplit(url)
         check(origin.scheme == "https" and origin.hostname and origin.path in ("", "/")
@@ -68,7 +69,7 @@ def configured_reader():
         raise EvaluationReadError(CONFIG_ERROR) from None
     opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=tls))
     headers = {"Authorization": "Bearer " + token, "X-Tenant": tenant, "Accept": "application/json"}
-    return url.rstrip("/") + "/api/v1/evaluations/jobs", opener, headers, tenant, owner, int(timeout)
+    return url.rstrip("/") + "/api/v1/evaluations/jobs", opener, headers, tenant, owner, int(timeout), int(discovery)
 
 
 def get_document(opener, url, headers, timeout=10):
@@ -102,30 +103,46 @@ def provenance(job, tag, tenant, owner, uid, digest, benchmark, *, list_entry=Fa
         for field, expected in (("modelops_intake_uid", uid), ("modelops_model_digest", digest)):
             if not list_entry or field in custom:
                 check(custom.get(field) == expected, PROVENANCE_ERROR)
-    if list_entry and "benchmarks" not in job:
-        return identity, None
     profiles = job.get("benchmarks")
-    check(isinstance(profiles, list) and len(profiles) == 1 and isinstance(profiles[0], dict)
-          and profiles[0].get("id") == benchmark and profiles[0].get("provider_id") in PROVIDERS, PROVENANCE_ERROR)
-    return identity, profiles[0]["provider_id"]
+    collection = job.get("collection")
+    if list_entry and profiles is None and collection is None:
+        return identity, None, None
+    check(profiles is None or isinstance(profiles, list), PROVENANCE_ERROR)
+    if collection is not None:
+        # collection.benchmarks contains overrides; the server resolves membership in status/results.
+        check(not profiles and isinstance(collection, dict) and isinstance(collection.get("id"), str)
+              and COMPANION_ID.fullmatch(collection["id"]), PROVENANCE_ERROR)
+        plan = ("collection", collection["id"])
+        status = job.get("status")
+        check(status is None or isinstance(status, dict), PROVENANCE_ERROR)
+        profiles = status.get("benchmarks") if status else None
+        if profiles is None:
+            return identity, None, plan
+        check(isinstance(profiles, list) and len(profiles) <= 128, PROVENANCE_ERROR)
+        try:
+            keys = [benchmark_identity(row) for row in profiles]
+        except ValueError:
+            raise EvaluationReadError(PROVENANCE_ERROR) from None
+        matches = [p for p, name in keys if p in PROVIDERS and name == benchmark]
+        if not matches and status.get("state") != "completed":
+            return identity, None, plan
+    else:
+        try:
+            keys = tuple(indexed_rows(profiles, configuration=True))
+        except ValueError:
+            raise EvaluationReadError(PROVENANCE_ERROR) from None
+        plan = ("inline", keys)
+        matches = [p for p, name in keys if p in PROVIDERS and name == benchmark]
+    check(len(matches) == 1, PROVENANCE_ERROR)
+    return identity, matches[0], plan
 
 
 def completed_record(data, job, uid, digest, benchmark, provider, artifact_uri):
-    # Reuse the same strict provider/status/index/metric checks as the offline exporter.
-    # Preserve every reportable numeric field that fits the report schema. For a larger
-    # provider metrics map, the exporter's declared primary score links to the full job.
     try:
-        rows = job["results"]["benchmarks"]
-        check(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict), INVALID_METRICS)
-        values = rows[0]["metrics"]
-        check(isinstance(values, dict), INVALID_METRICS)
-        names = [k for k, v in values.items() if isinstance(k, str) and METRIC_NAME.fullmatch(k)
-                 and type(v) in (int, float) and math.isfinite(v)]
-        check(names, INVALID_METRICS)
         binding = {"schema": "modelops-evalhub-binding/1", "evaluation_id": job["resource"]["id"],
                    "provider_id": provider, "benchmark_id": benchmark, "intake_uid": uid, "model_digest": digest,
                    "job_sha256": hashlib.sha256(data).hexdigest(), "artifact_uri": artifact_uri}
-        return normalize(data, json.dumps(binding).encode(), benchmark, names if len(names) <= 32 else ())
+        return normalize(data, json.dumps(binding).encode(), benchmark, live=True)
     except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
         raise EvaluationReadError(INVALID_METRICS) from None
 
@@ -137,28 +154,42 @@ def read_completed_benchmark(intake_uid, model_digest, benchmark_id):
     configured = configured_reader()
     if configured is None:
         return None
-    base, opener, headers, tenant, owner, timeout = configured
+    base, opener, headers, tenant, owner, timeout, discovery = configured
     tag = f"modelops-{intake_uid}-{benchmark_id}"
     query = urlencode({"tags": tag, "owner": owner, "limit": 25, "offset": 0})
-    _, page = get_document(opener, base + "?" + query, headers)
-    total, items = page.get("total_count"), page.get("items")
-    check(type(total) is int and total >= 0 and isinstance(items, list) and not page.get("errors"), RESPONSE_ERROR)
-    # This filter must identify exactly one job. The API's total_count includes all
-    # pages, so even truncated duplicate results are ambiguous and never followed.
-    check(total <= 1, AMBIGUOUS)
-    check(not page.get("next") and len(items) == total, RESPONSE_ERROR)
-    if not items:
+    start = time.monotonic()
+    deadline = start + timeout
+    discovery_deadline = min(deadline, start + discovery)
+    remaining = timeout
+    while remaining > 0:
+        _, page = get_document(opener, base + "?" + query, headers, timeout=min(10, remaining))
+        total, items = page.get("total_count"), page.get("items")
+        check(type(total) is int and total >= 0 and isinstance(items, list) and not page.get("errors"), RESPONSE_ERROR)
+        check(total <= 1, AMBIGUOUS)
+        check(not page.get("next") and len(items) == total, RESPONSE_ERROR)
+        if items:
+            break
+        wait = discovery_deadline - time.monotonic()
+        if wait <= 0:
+            return None
+        if remaining == timeout:
+            print(f"No matching EvalHub job yet. Checking for registration for up to {min(timeout, discovery)} seconds.", flush=True)
+        # Even a short total budget should allow a second lookup.
+        time.sleep(min(POLL_SECONDS, timeout / 2, wait))
+        remaining = deadline - time.monotonic()
+    else:
+        # The whole polling budget expired after an empty list. Preserve fallback to staged evidence.
         return None
     check(isinstance(items[0], dict), RESPONSE_ERROR)
     args = tag, tenant, owner, intake_uid, model_digest, benchmark_id
-    job_id, provider = provenance(items[0], *args, list_entry=True)
+    job_id, provider, plan = provenance(items[0], *args, list_entry=True)
     url = base + "/" + job_id
-    deadline = time.monotonic() + timeout
     while (remaining := deadline - time.monotonic()) > 0:
         data, job = get_document(opener, url, headers, timeout=min(10, remaining))
-        detail_id, detail_provider = provenance(job, *args)
-        check(detail_id == job_id and (provider is None or provider == detail_provider), PROVENANCE_ERROR)
-        provider = detail_provider
+        detail_id, detail_provider, detail_plan = provenance(job, *args)
+        check(detail_id == job_id and (plan is None or plan == detail_plan)
+              and (provider is None or detail_provider is None or provider == detail_provider), PROVENANCE_ERROR)
+        plan, provider = detail_plan, detail_provider or provider
         status = job.get("status")
         check(isinstance(status, dict), RESPONSE_ERROR)
         state = status.get("state")

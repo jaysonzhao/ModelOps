@@ -36,9 +36,13 @@ PROFILE_IDS = tuple(profile["id"] for profile in GARAK_PROFILES)
 GARAK_BENCHMARKS = {
     "owasp_llm_top10": "OWASP LLM Top 10",
     "avid": "AVID",
+    "avid_security": "AVID security",
+    "avid_ethics": "AVID ethics and bias",
+    "avid_performance": "AVID performance degradation",
     "intents": "Intents",
     "quality": "Quality",
     "cwe": "CWE",
+    "quick": "Quick security smoke test",
 }
 
 

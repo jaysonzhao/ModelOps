@@ -23,15 +23,19 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
-python3 - "$EVALUATION_OWNER" "$poll_timeout" <<'PY'
+discovery_timeout=$(python3 - "$EVALUATION_OWNER" "$poll_timeout" "${DISCOVERY_TIMEOUT_SECONDS:-}" <<'PY'
 import re
 import sys
-owner, seconds = sys.argv[1:]
+owner, seconds, discovery = sys.argv[1:]
 if not re.fullmatch(r'[!-~]+', owner):
     sys.exit('EVALUATION_OWNER must contain visible ASCII characters without spaces.')
 if not re.fullmatch(r'[1-9][0-9]{0,3}', seconds) or not 1 <= int(seconds) <= 3600:
     sys.exit('POLL_TIMEOUT_SECONDS must be an integer in 1..3600.')
+if discovery and (not re.fullmatch(r'[0-9]{1,3}', discovery) or int(discovery) > 300):
+    sys.exit('DISCOVERY_TIMEOUT_SECONDS must be an integer in 0..300.')
+print(min(int(seconds), int(discovery) if discovery else 90))
 PY
+)
 oc get namespace "$namespace" >/dev/null
 client_project=$(oc get namespace "$client_namespace" --ignore-not-found -o name)
 if [[ -z $client_project ]]; then
@@ -127,9 +131,10 @@ for resource in evaluations providers; do
 done
 
 # Client-side apply would persist a copy of credential data in an annotation.
-# Create or merge the six reader keys; other Secret keys are left in place.
+# Create or merge the reader keys; other Secret keys are left in place.
 secret_args=("--from-literal=url=https://evalhub.vllm.svc:8443" "--from-literal=tenant=$namespace"
              "--from-literal=owner=$EVALUATION_OWNER" "--from-literal=pollTimeoutSeconds=$poll_timeout"
+             "--from-literal=discoveryTimeoutSeconds=$discovery_timeout"
              "--from-file=token=$work/token" "--from-file=ca.crt=$work/ca.crt")
 oc -n "$namespace" create secret generic "$account" "${secret_args[@]}" --dry-run=client -o json > "$work/desired.json"
 published=false

@@ -9,7 +9,7 @@
 | [update-modelops-garak-benchmarks](update-modelops-garak-benchmarks/SKILL.md) | Select Garak benchmarks, publish completed results to S3 and view each reported metric. |
 | [add-modelops-garak-owasp](add-modelops-garak-owasp/SKILL.md) | Maintain historical ten-risk OWASP reports and explicit legacy PipelineRun clients. |
 
-For the current five-choice intake, follow [Garak benchmark reports](../model_onboarding_pipeline/garak-benchmarks/README.md).
+For the current nine-profile intake, follow [Garak benchmark reports](../model_onboarding_pipeline/garak-benchmarks/README.md).
 
 The OWASP skill contains historical upgrade patches, offline checks, and the legacy upload verifier. It does not describe the current intake UI. The ModelCar and promotion skills remain separate workflows.
 

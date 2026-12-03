@@ -53,9 +53,9 @@ class BenchmarkViewTests(unittest.TestCase):
     def get(self, filename="manifest.json", bucket=None):
         return self.api.get("/data", query_string={"bucket": bucket or self.bucket, "file": self.prefix + filename})
 
-    def test_five_benchmark_choices_and_every_subset(self):
+    def test_nine_benchmark_choices_and_historical_subsets(self):
         count = 0
-        for size in range(1, 6):
+        for size in range(1, len(benchmark_view.BENCHMARKS) + 1):
             for scope in combinations(benchmark_view.BENCHMARKS, size):
                 with self.subTest(scope=scope):
                     self.publication(scope, reported=scope)
@@ -69,7 +69,7 @@ class BenchmarkViewTests(unittest.TestCase):
                         self.assertEqual(row["provider_id"], "garak-kfp" if row["benchmark_id"] == "quality" else "garak")
                         self.assertEqual([m["value"] for m in row["metrics"]], [0, 12.125])
                 count += 1
-        self.assertEqual(count, 31)
+        self.assertEqual(count, 511)
 
     def test_missing_results_have_no_scores_or_synthetic_denominator(self):
         self.publication(["avid", "quality"], reported=["quality"])
@@ -109,6 +109,101 @@ class BenchmarkViewTests(unittest.TestCase):
         self.publication(["intents"], change_summary=lambda s: (diagnostic(s), s["rows"][0].update(metrics=[])),
                          change_manifest=lambda m: m.update(state="evaluation_error"))
         self.assertEqual(self.get().status_code, 400)
+
+    def test_recognized_missing_source_checks_generate_public_explanation(self):
+        for live in ("unconfigured", "no_match"):
+            for staged in ("unconfigured", "object_missing"):
+                checks = {"evalhub": live, "staged_s3": staged}
+                self.publication(["quality"], change_summary=lambda s: s["rows"][0].update(
+                    source_checks=checks, reason="private body"))
+                row = self.get().json["benchmarkRows"][0]
+                self.assertEqual(row["source_checks"], checks)
+                self.assertIn("unconfigured" if live == "unconfigured" else "no job matching", row["reason"])
+                self.assertIn("staged S3", row["reason"])
+                self.assertNotIn("private body", row["reason"])
+                self.assertNotIn("metrics", row)
+        self.publication(["quality"], change_summary=lambda s: s["rows"][0].update(
+            source_checks={"evalhub": "private data", "staged_s3": "unconfigured"}))
+        self.assertEqual(self.get().status_code, 400)
+
+    def test_job_and_selected_verdict_and_companion_measurements(self):
+        companions = [
+            {"provider_id": "lighteval", "benchmark_id": "arc_easy", "metrics": [{"name": "acc", "value": 0.81}]},
+            {"provider_id": "guidellm", "benchmark_id": "latency", "metrics": [{"name": "p95_ms", "value": 72}]},
+        ]
+        failed = [{"provider_id": "lighteval", "benchmark_id": "hellaswag"}]
+        for selected, overall, members, state in (
+            ("passed", "passed", [], "complete"), ("passed", "failed", [], "benchmark_failed"),
+            ("failed", "passed", [], "benchmark_failed"), ("passed", "passed", failed, "benchmark_failed")
+        ):
+            updates = {"source": "evalhub", "companion_results": companions,
+                       "benchmark_verdict": selected, "evaluation_verdict": overall}
+            if members:
+                updates["failed_benchmarks"] = members
+            def change(summary):
+                summary["rows"][0].update(updates)
+                summary["state"] = state
+            self.publication(["cwe"], reported=["cwe"], change_summary=change, change_manifest=lambda m: m.update(state=state))
+            response = self.get()
+            self.assertEqual(response.status_code, 200, response.json)
+            row = response.json["benchmarkRows"][0]
+            self.assertEqual(row["companion_results"], companions)
+            self.assertEqual(row["benchmark_verdict"], selected)
+            self.assertEqual(row["evaluation_verdict"], overall)
+            self.assertEqual(row.get("failed_benchmarks", []), members)
+            self.assertEqual(row["metrics"][0], {"name": "metric 1", "value": 0})
+
+    def test_selected_and_job_criteria_from_verified_sources(self):
+        criterion = {"metric": "primary", "score": 0, "threshold": 0}
+        overall = {"score": 0.8, "threshold": 0.6}
+        for source in ("staged", "evalhub"):
+            for direction in ({}, {"lower_is_better": True}, {"lower_is_better": False}):
+                selected = dict(criterion, **direction)
+                self.publication(["cwe"], reported=["cwe"], change_summary=lambda s: s["rows"][0].update(
+                    source=source, benchmark_verdict="passed", selected_criterion=selected,
+                    evaluation_verdict="passed", evaluation_criterion=overall))
+                result = self.get()
+                self.assertEqual(result.status_code, 200, result.json)
+                row = result.json["benchmarkRows"][0]
+                self.assertEqual(row["selected_criterion"], selected)
+                self.assertEqual(row["evaluation_criterion"], overall)
+                self.assertEqual(row["source"], source)
+
+    def test_staged_export_preserves_other_members_and_promotion_block(self):
+        companion = {"provider_id": "lighteval", "benchmark_id": "arc_easy", "metrics": [{"name": "acc", "value": 0.5}]}
+        member = {"provider_id": "lighteval", "benchmark_id": "arc_easy"}
+        def change(summary):
+            summary["state"] = "benchmark_failed"
+            summary["rows"][0].update(source="staged", companion_results=[companion], failed_benchmarks=[member])
+        self.publication(["cwe"], reported=["cwe"], change_summary=change,
+                         change_manifest=lambda m: m.update(state="benchmark_failed"))
+        response = self.get()
+        self.assertEqual(response.status_code, 200, response.json)
+        row = response.json["benchmarkRows"][0]
+        self.assertEqual(row["companion_results"], [companion])
+        self.assertEqual(row["failed_benchmarks"], [member])
+        self.assertNotIn("benchmark_verdict", row)
+
+    def test_reject_inconsistent_and_untrusted_evalhub_fields(self):
+        companion = {"provider_id": "guidellm", "benchmark_id": "latency", "metrics": [{"name": "p95", "value": 42}]}
+        invalid = [
+            {"benchmark_verdict": "failing"}, {"evaluation_verdict": "failed"},  # Manifest declared complete.
+            {"benchmark_verdict": "passed", "source": "unverified"},
+            {"evaluation_criterion": {"score": 1, "threshold": 0.5}},  # Missing verdict.
+            {"evaluation_verdict": "passed", "evaluation_criterion": {"score": True, "threshold": 0.5}},
+            {"evaluation_verdict": "passed", "evaluation_criterion": {"score": 1, "threshold": 0.5, "metric": "x"}},
+            {"benchmark_verdict": "passed", "selected_criterion": {
+                "metric": "metric 1", "score": 0, "threshold": 1, "lower_is_better": "true"}},
+            {"companion_results": [dict(companion, provider_id="garak")]},
+            {"companion_results": [dict(companion, benchmark_id="<script>")]},
+            {"companion_results": [dict(companion, metrics=[{"name": "p95", "value": True}])]},
+            {"companion_results": [companion, companion]},
+            {"failed_benchmarks": [{"provider_id": "lighteval", "benchmark_id": "<script>"}]},
+        ]
+        for fields in invalid:
+            self.publication(["quality"], reported=["quality"], change_summary=lambda s: s["rows"][0].update(
+                {"source": "evalhub", **fields}))
+            self.assertEqual(self.get().status_code, 400, fields)
 
     def test_only_committed_siblings_visible_in_security_bucket(self):
         self.publication(["cwe"])

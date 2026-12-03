@@ -8,7 +8,7 @@ End-to-end LLM onboarding on OpenShift AI. The public intake entry point starts 
 2. **Publish and hand off** — Publish `quay.io/rh-demos/modelops/<model-name>:<model-version>` and a digest tag, verify the manifest digest, and write an integrity-checked promotion handoff. The ImageStream is an internal build/governance input; publication targets Quay.
 3. **Promotion (`model-intake-promotion`, namespace `vllm`)** — The dispatcher automatically creates a child PipelineRun using the digest-qualified Quay reference and the original request parameters. The run performs GPU planning, human approval, staging deployment, GuideLLM benchmarking, registry update, and optional MaaS deployment.
 
-The intake wizard offers the Garak benchmark IDs `owasp_llm_top10`, `avid`, `intents`, `quality` and `cwe`. Reporting is off by default. When enabled, choose one ID. The reporter retrieves its previously started EvalHub job or verified staged result and publishes the outcome to S3. A missing or failed evaluation blocks promotion after the diagnostic report, sandbox teardown and image publication. [Benchmark reporting and source setup](model_onboarding_pipeline/garak-benchmarks/README.md)
+The intake wizard offers the Garak benchmark IDs `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick`. Reporting is off by default. When enabled, choose one ID. The reporter retrieves its previously started EvalHub job or verified staged result and publishes the outcome to S3. A missing or failed evaluation blocks promotion after the diagnostic report, sandbox teardown and image publication. [Benchmark reporting and source setup](model_onboarding_pipeline/garak-benchmarks/README.md)
 
 ## Deploy
 

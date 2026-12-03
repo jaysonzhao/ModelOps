@@ -97,6 +97,92 @@ class EvalHubExports(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "benchmark"):
             exporter.normalize(raw, binding, "intents")
 
+    def test_staged_v2_preserves_mixed_results_and_criteria_even_with_cli_metric_filter(self):
+        self.job["benchmarks"][0]["primary_score"]["lower_is_better"] = True
+        self.job["results"]["benchmarks"][0]["test"].update({"pass": False, "threshold": 0.3})
+        self.job["results"]["test"] = {"pass": True, "threshold": 0.6, "score": 0.72}
+        ref = {"provider_id": "lighteval", "id": "arc:challenge"}
+        self.job["benchmarks"].append(ref.copy())
+        self.job["status"]["benchmarks"].append(dict(ref, status="completed", benchmark_index=1))
+        self.job["results"]["benchmarks"].append(dict(ref, benchmark_index=1, metrics={"acc": 0.82}))
+        output = self.convert("samples")
+        self.assertEqual(output["schema"], "modelops-garak-benchmark-evidence/2")
+        self.assertEqual(output["metrics"], [{"name": "samples", "value": 8}])
+        self.assertEqual(output["selected_criterion"], {"metric": "rate", "score": 0.4, "threshold": 0.3, "lower_is_better": True})
+        self.assertEqual(output["evaluation_criterion"], {"score": 0.72, "threshold": 0.6})
+        self.assertEqual(output["benchmark_verdict"], "failed")
+        self.assertEqual(output["evaluation_verdict"], "passed")
+        self.assertEqual(output["failed_benchmarks"], [{"provider_id": "garak", "benchmark_id": "quality"}])
+        self.assertEqual(output["companion_results"], [{"provider_id": "lighteval", "benchmark_id": "arc:challenge",
+                                                       "metrics": [{"name": "acc", "value": 0.82}]}])
+        del self.job["benchmarks"]
+        self.job["collection"] = {"id": "standard-suite"}
+        again = self.convert("samples")
+        self.assertNotIn("lower_is_better", again["selected_criterion"])
+        self.assertEqual(again["failed_benchmarks"], output["failed_benchmarks"])
+        self.job["results"]["benchmarks"].pop()
+        with self.assertRaises(ValueError):
+            self.convert("samples")
+
+    def test_declared_selected_and_overall_thresholds_require_matching_returned_tests(self):
+        selected = self.job["results"]["benchmarks"][0]
+        self.job["benchmarks"][0]["pass_criteria"] = {"threshold": 0.3}
+        # Historical score-only return, but this job explicitly requested a verdict.
+        with self.assertRaisesRegex(ValueError, "Missing verdict"):
+            self.convert()
+        selected["test"].update({"pass": False, "threshold": 0.4})
+        with self.assertRaisesRegex(ValueError, "differs"):
+            self.convert()
+        selected["test"]["threshold"] = 0.30000001192  # recorded float32
+        self.job["pass_criteria"] = {"threshold": 0}
+        with self.assertRaisesRegex(ValueError, "Missing verdict"):
+            self.convert()
+        self.job["results"]["test"] = {"pass": True, "score": 0.6, "threshold": 0.1}
+        with self.assertRaisesRegex(ValueError, "differs"):
+            self.convert()
+        self.job["results"]["test"]["threshold"] = 0
+        self.assertEqual(self.convert()["evaluation_criterion"], {"score": 0.6, "threshold": 0})
+        self.job["pass_criteria"] = {"threshold": True}
+        with self.assertRaisesRegex(ValueError, "finite threshold"):
+            self.convert()
+
+    def test_sparse_scored_collection_override_corresponds_to_resolved_member(self):
+        self.job.pop("benchmarks")
+        ref = {"provider_id": "lighteval", "id": "arc:challenge"}
+        # First and only override corresponds to member index 1.
+        self.job["collection"] = {"id": "release", "benchmarks": [
+            {**ref, "primary_score": {"metric": "acc"}, "pass_criteria": {"threshold": 0}}]}
+        self.job["status"]["benchmarks"].append(dict(ref, benchmark_index=1, status="completed"))
+        member = dict(ref, benchmark_index=1, metrics={"acc": 0.8})
+        self.job["results"]["benchmarks"].insert(0, member)
+        for live in (False, True):
+            with self.subTest(live=live):
+                member.pop("test", None)
+                with self.assertRaisesRegex(ValueError, "Missing verdict"):
+                    exporter.normalize(*self.files(), "quality", live=live)
+                member["test"] = {"pass": True, "primary_score": 0.8, "primary_score_metric": "acc", "threshold": 0.5}
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    exporter.normalize(*self.files(), "quality", live=live)
+                member["test"]["threshold"] = 0
+                output = exporter.normalize(*self.files(), "quality", live=live)
+                self.assertEqual(output["companion_results"][0]["metrics"], [{"name": "acc", "value": 0.8}])
+                self.assertNotIn("benchmark_verdict", output)
+
+    def test_incomplete_verdicts_and_thresholds_fail_closed(self):
+        benchmark = self.job["results"]["benchmarks"][0]
+        for test in ({"pass": True}, {"threshold": 0.1}, {"pass": 1, "threshold": 0.5},
+                     {"pass": False, "threshold": "0.1"}):
+            with self.subTest(criterion=test):
+                benchmark["test"] = {"primary_score_metric": "rate", "primary_score": 0.4, **test}
+                with self.assertRaises(ValueError):
+                    self.convert()
+        benchmark.pop("test")
+        for test in ({"pass": False}, {"threshold": 0}, {"pass": False, "score": 0}, {"pass": True, "score": True, "threshold": 0}):
+            with self.subTest(overall=test):
+                self.job["results"]["test"] = test
+                with self.assertRaises(ValueError):
+                    self.convert()
+
     def test_invalid_metrics_and_score_disagreement(self):
         result = self.job["results"]["benchmarks"][0]
         for value in [True, "3.5", {"sample": 2}, [], None, float("inf"), 2**60]:

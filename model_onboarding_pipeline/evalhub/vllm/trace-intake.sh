@@ -49,7 +49,8 @@ enabled = params.get("run-garak-benchmarks")
 shown = enabled if enabled in ("true", "false") else "unavailable or invalid"
 print(f"run-garak-benchmarks: {shown}")
 current, legacy = (params.get(key, "") for key in ("garak-benchmark-id", "garak-benchmark-ids"))
-ids = ("owasp_llm_top10", "avid", "intents", "quality", "cwe")
+ids = ("owasp_llm_top10", "avid", "avid_security", "avid_ethics", "avid_performance",
+       "intents", "quality", "cwe", "quick")
 selected = None
 if isinstance(current, str) and isinstance(legacy, str):
     current, legacy = current.strip(), legacy.strip()
@@ -92,7 +93,7 @@ for step in (prepare, reporter, gate):
                   else "no valid full digest recorded")
         if step == reporter:
             state = results.get("scan-state")
-            print("  scan-state:", state if state in ("complete", "evidence_gaps", "evaluation_error") else "unavailable")
+            print("  scan-state:", state if state in ("complete", "evidence_gaps", "evaluation_error", "benchmark_failed") else "unavailable")
             uri = results.get("report-uri")
             path = f"/modelops/{uid}/garak-benchmarks/{metadata['uid']}/manifest.json"
             valid = isinstance(uri, str) and re.fullmatch(r"s3://[a-z0-9][a-z0-9.-]*" + re.escape(path), uri)

@@ -101,7 +101,7 @@ class BenchmarkReportsTest(unittest.TestCase):
                 self.assertEqual(row["metrics"][0]["value"], 0)
                 self.assertEqual(self.source.reads, [f"modelops/{self.root}/garak-benchmarks/input/{key}.json"])
 
-    def test_evalhub_precedes_staged_results_for_all_five_ids(self):
+    def test_evalhub_precedes_staged_results_for_all_catalog_ids(self):
         for key in reports.BENCHMARKS:
             with self.subTest(key=key), patch.dict(os.environ, {"BENCHMARK_ID": key, "BENCHMARK_IDS": key,
                        "EVALHUB_READER_URL": "https://eval.test"}):
@@ -123,7 +123,9 @@ class BenchmarkReportsTest(unittest.TestCase):
         with patch.dict(os.environ, {"EVALHUB_READER_URL": "https://eval.test"}), \
              patch("evalhub_reader.read_completed_benchmark", return_value=None):
             reports.main()
-            self.assertEqual(json.loads(self.stored("summary.json"))["state"], "evidence_gaps")
+            summary = json.loads(self.stored("summary.json"))
+            self.assertEqual(summary["state"], "evidence_gaps")
+            self.assertEqual(summary["rows"][0]["source_checks"], {"evalhub": "no_match", "staged_s3": "object_missing"})
             self.publisher.data.clear()
             self.stage("quality")
             reports.main()
@@ -172,7 +174,10 @@ class BenchmarkReportsTest(unittest.TestCase):
     def test_missing_rows_and_manifest_uploaded_last(self):
         reports.main()
         summary = json.loads(self.stored("summary.json"))
-        self.assertEqual(summary["rows"][0], {"benchmark_id": "quality", "status": "missing"})
+        row = summary["rows"][0]
+        self.assertEqual((row["benchmark_id"], row["status"]), ("quality", "missing"))
+        self.assertEqual(row["source_checks"], {"evalhub": "unconfigured", "staged_s3": "object_missing"})
+        self.assertIn(row["reason"].encode(), self.stored("report.html"))
         self.assertEqual(len(summary["rows"]), 1)
         self.assertEqual(summary["state"], "evidence_gaps")
         self.assertEqual((self.work / "state").read_text(), "evidence_gaps")
@@ -191,8 +196,97 @@ class BenchmarkReportsTest(unittest.TestCase):
     def test_unconfigured_source_produces_gaps_without_input_read(self):
         with patch.dict(os.environ, {k: "" for k in self.env if k.startswith("SOURCE_")}):
             reports.main()
-        self.assertEqual([r["status"] for r in json.loads(self.stored("summary.json"))["rows"]], ["missing"])
+        row, = json.loads(self.stored("summary.json"))["rows"]
+        self.assertEqual(row["status"], "missing")
+        self.assertEqual(row["source_checks"], {"evalhub": "unconfigured", "staged_s3": "unconfigured"})
         self.assertEqual(self.source.reads, [])
+
+    def test_live_job_records_measurements_and_enforces_explicit_failures(self):
+        companion = {"provider_id": "lighteval", "benchmark_id": "lighteval|gsm8k|0|0",
+                     "metrics": [{"name": "exact_match", "value": 0.5}]}
+        failed = {"provider_id": "lighteval", "benchmark_id": companion["benchmark_id"]}
+        for evidence, state in (
+            ({}, "complete"),
+            ({"benchmark_verdict": "passed", "evaluation_verdict": "passed"}, "complete"),
+            ({"benchmark_verdict": "failed", "evaluation_verdict": "passed"}, "benchmark_failed"),
+            ({"benchmark_verdict": "passed", "evaluation_verdict": "failed"}, "benchmark_failed"),
+            ({"benchmark_verdict": "passed", "evaluation_verdict": "passed",
+              "failed_benchmarks": [failed]}, "benchmark_failed"),
+        ):
+            doc = dict(self.document("quality"), companion_results=[companion], **evidence)
+            with self.subTest(evidence=evidence), patch.dict(os.environ, {"EVALHUB_READER_URL": "https://eval.test"}), \
+                 patch("evalhub_reader.read_completed_benchmark", return_value=doc):
+                self.publisher.data.clear()
+                reports.main()
+                summary = json.loads(self.stored("summary.json"))
+                manifest = json.loads(self.stored("manifest.json"))
+                self.assertEqual(summary["state"], state)
+                self.assertEqual(manifest["state"], state)
+                self.assertEqual((self.work / "state").read_text(), state)
+                self.assertEqual(self.publisher.writes[-1], self.prefix + "manifest.json")
+                row, = summary["rows"]
+                self.assertEqual(row["companion_results"], [companion])
+                self.assertEqual(row["status"], "reported")
+                self.assertEqual(row.get("benchmark_verdict"), evidence.get("benchmark_verdict"))
+                self.assertEqual(row.get("evaluation_verdict"), evidence.get("evaluation_verdict"))
+                self.assertEqual(row.get("failed_benchmarks"), evidence.get("failed_benchmarks"))
+                markup = self.stored("report.html").decode()
+                self.assertIn("Capability measurement", markup)
+                self.assertIn("exact_match: 0.5", markup)
+                self.assertIn("Benchmark verdict: " + evidence.get("benchmark_verdict", "unavailable"), markup)
+                if "failed_benchmarks" in evidence:
+                    self.assertIn("Failed benchmark criteria", markup)
+                    self.assertIn(failed["provider_id"] + "/" + failed["benchmark_id"], markup)
+
+    def test_report_extensions_allowed_only_for_live_and_verified_shapes(self):
+        sample = {"provider_id": "guidellm", "benchmark_id": "throughput", "metrics": [{"name": "tps", "value": 2}]}
+        for changes in (
+            {"companion_results": [sample, sample]}, {"companion_results": [dict(sample, provider_id="garak")]},
+            {"companion_results": [dict(sample, benchmark_id="<script>")]},
+            {"companion_results": [dict(sample, metrics=[{"name": "x", "value": True}])]},
+            {"failed_benchmarks": [{"provider_id": "other", "benchmark_id": "<script>"}]},
+            {"failed_benchmarks": []}, {"benchmark_verdict": "pending"}, {"evaluation_verdict": True},
+        ):
+            with self.subTest(change=changes):
+                data = json.dumps(dict(self.document("quality"), **changes)).encode()
+                with self.assertRaises(reports.ReportError):
+                    reports.reported_row(data, self.root, self.digest, "quality", live=True)
+        for changes in ({"companion_results": [sample]}, {"benchmark_verdict": "passed"},
+                        {"evaluation_verdict": "passed"}, {"failed_benchmarks": [{"provider_id": "lighteval", "benchmark_id": "gsm8k"}]}):
+            data = json.dumps(dict(self.document("quality"), **changes)).encode()
+            with self.assertRaises(reports.ReportError):
+                reports.reported_row(data, self.root, self.digest, "quality")
+
+    def test_v2_staged_criteria_and_failed_result_gate(self):
+        selected = {"metric": "other declared metric", "score": 0, "threshold": 0.5, "lower_is_better": False}
+        overall = {"score": 0.8, "threshold": 0.7}
+        self.stage("quality", schema=reports.INPUT_SCHEMA_V2, benchmark_verdict="failed", evaluation_verdict="passed",
+                   selected_criterion=selected, evaluation_criterion=overall)
+        reports.main()
+        summary = json.loads(self.stored("summary.json"))
+        row, = summary["rows"]
+        self.assertEqual(row["source"], "staged")
+        self.assertEqual(row["selected_criterion"], selected)
+        self.assertEqual(row["evaluation_criterion"], overall)
+        self.assertEqual(summary["state"], "benchmark_failed")
+        self.assertEqual(json.loads(self.stored("manifest.json"))["state"], "benchmark_failed")
+        self.assertEqual((self.work / "state").read_text(), "benchmark_failed")
+        self.assertIn("other declared metric 0, threshold 0.5, higher is better", self.stored("report.html").decode())
+
+    def test_criteria_require_explicit_verdict_and_finite_values(self):
+        criterion = {"metric": "measured", "score": 0.0, "threshold": 0.2}
+        for extension in (
+            {"selected_criterion": criterion},
+            {"benchmark_verdict": "failed", "selected_criterion": dict(criterion, lower_is_better=0)},
+            {"benchmark_verdict": "passed", "selected_criterion": dict(criterion, metric="<bad>")},
+            {"benchmark_verdict": "passed", "selected_criterion": dict(criterion, threshold=float("inf"))},
+            {"evaluation_criterion": {"score": 1.0, "threshold": 0.8}},
+            {"evaluation_verdict": "passed", "evaluation_criterion": {"score": True, "threshold": 0.8}},
+        ):
+            with self.subTest(extension=extension):
+                data = json.dumps(dict(self.document("quality"), schema=reports.INPUT_SCHEMA_V2, **extension)).encode()
+                with self.assertRaises(reports.ReportError):
+                    reports.reported_row(data, self.root, self.digest, "quality")
 
     def test_source_denial_wrong_bucket_and_invalid_document_do_not_publish(self):
         for code in ("AccessDenied", "NoSuchBucket", "404"):

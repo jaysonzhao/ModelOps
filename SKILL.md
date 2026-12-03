@@ -14,7 +14,7 @@ The pipeline runs on a single cluster with two namespaces simulating separate en
 - `vllm` — sandbox for automated governance scans
 - `vllm-staging` — staging for human-gated promotion + benchmarking
 
-**Sandbox (`model-intake-pipeline`)**: prepare/import ModelCar into the internal ImageStream → compliance and GPU planning → deploy → shared prompt-injection test without and with NeMo Guardrails → OpenShift Q&A → optionally import selected completed Garak benchmark reports (`owasp_llm_top10`, `avid`, `intents`, `quality`, `cwe`) → teardown → publish a verified digest to `quay.io/rh-demos/modelops/<model-name>:<model-version>` → create the handoff.
+**Sandbox (`model-intake-pipeline`)**: prepare/import ModelCar into the internal ImageStream → compliance and GPU planning → deploy → shared prompt-injection test without and with NeMo Guardrails → OpenShift Q&A → optionally import selected completed Garak benchmark reports (`owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick`) → teardown → publish a verified digest to `quay.io/rh-demos/modelops/<model-name>:<model-version>` → create the handoff.
 
 **Promotion (`model-intake-promotion`)**: dispatcher creates one child run from the verified handoff and digest → GPU planning → human approval → staging deployment → GuideLLM benchmark → registry update → optional MaaS deployment. The internal ImageStream is a sandbox build/governance input; promotion deploys the Quay image.
 
@@ -33,7 +33,7 @@ Each component is a separate skill loaded on demand. Start with `deploy-openshif
 | `deploy-results-ui` | `skills/deploy-results-ui/SKILL.md` | Deploying the benchmark results viewer (GuideLLM charts + lm-eval tables). |
 | `build-modelops-modelcar` | `skills/build-modelops-modelcar/SKILL.md` | Ingest sources, build a ModelCar, and publish a verified Quay digest. |
 | `split-modelops-promotion` | `skills/split-modelops-promotion/SKILL.md` | Maintain the sandbox/promotion boundary and automatic handoff. |
-| `update-modelops-garak-benchmarks` | `skills/update-modelops-garak-benchmarks/SKILL.md` | Maintain the optional five-choice Garak benchmark report import and S3/report-viewer path. |
+| `update-modelops-garak-benchmarks` | `skills/update-modelops-garak-benchmarks/SKILL.md` | Maintain the optional nine-profile Garak benchmark report import and S3/report-viewer path. |
 | `add-modelops-garak-owasp` | `skills/add-modelops-garak-owasp/SKILL.md` | Maintain legacy direct OWASP PipelineRun clients and historical OWASP report evidence. |
 
 ## Deployment Order
@@ -65,7 +65,7 @@ Key pipeline parameters (set via the model intake UI form or PipelineRun):
 - `modelcar-image`: Optional explicit modelcar OCI image ref
 - `model-source`, `source-uri`: Source selector and locator for Hugging Face, S3, HTTPS or OCI inputs
 - `run-garak-benchmarks`: Set to `"true"` to import selected completed Garak benchmark reports; default is off
-- `garak-benchmark-ids`: Comma-separated IDs: `owasp_llm_top10`, `avid`, `intents`, `quality`, `cwe`
+- `garak-benchmark-id` selects one of `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick`. Older callers may pass a single choice through `garak-benchmark-ids`.
 - `model-name`: Kubernetes-safe deployment identifier (becomes Helm release name + endpoint hostname)
 - `model-version`: Registry version label (e.g. `v1`)
 - `authorized-viewers`: Comma-separated users/groups for RHOAI dashboard visibility. Prefix with `group:` for OpenShift Groups.

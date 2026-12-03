@@ -61,11 +61,13 @@ spec:
                   context = ssl.create_default_context(cafile=str(secret / "ca.crt"))
                   headers = {"Authorization": "Bearer " + token, "X-Tenant": tenant, "Accept": "application/json"}
 
-                  def get(path, label):
+                  def get(path, label, *, optional=False):
                       client = http.client.HTTPSConnection("evalhub.vllm.svc", 8443, context=context, timeout=12)
                       try:
                           client.request("GET", "/api/v1/evaluations/" + path, headers=headers)
                           response = client.getresponse()
+                          if optional and response.status == 404:
+                              return None
                           if response.status != 200:
                               hints = {
                                   401: "Check the service-account token and its expiration.",
@@ -84,12 +86,37 @@ spec:
                       finally:
                           client.close()
 
-                  provider = get("providers/garak", "Get garak provider")
-                  if provider.get("resource", {}).get("id") != "garak" or not isinstance(provider.get("benchmarks"), list):
-                      raise SystemExit("The provider response has no valid garak catalog.")
-                  available = {item["id"] for item in provider["benchmarks"]}
-                  for name in ("owasp_llm_top10", "avid", "intents", "quality", "cwe"):
-                      print(f"garak/{name}: {'advertised' if name in available else 'absent'}", flush=True)
+                  profiles = ("owasp_llm_top10", "avid", "avid_security", "avid_ethics",
+                              "avid_performance", "intents", "quality", "cwe", "quick")
+                  for provider_id in ("garak", "garak-kfp"):
+                      optional = provider_id == "garak-kfp"
+                      provider = get("providers/" + provider_id, f"Get {provider_id} provider", optional=optional)
+                      if provider is None:
+                          print(f"Optional {provider_id} provider is absent.")
+                          continue
+                      if provider.get("resource", {}).get("id") != provider_id or not isinstance(provider.get("benchmarks"), list):
+                          raise SystemExit(f"The provider response has no valid {provider_id} catalog.")
+                      available = {item["id"] for item in provider["benchmarks"]}
+                      for name in profiles:
+                          print(f"{provider_id}/{name}: {'advertised' if name in available else 'absent'}", flush=True)
+
+                  capability = get("providers/lighteval", "Get optional lighteval provider", optional=True)
+                  if capability is None:
+                      print("Optional lighteval provider is absent. An administrator can run enable-lighteval.sh.")
+                  else:
+                      if capability.get("resource", {}).get("id") != "lighteval" or not isinstance(capability.get("benchmarks"), list):
+                          raise SystemExit("The provider response has no valid lighteval catalog.")
+                      catalog = {item["id"]: item for item in capability["benchmarks"]}
+                      for aliases in (("hellaswag",), ("arc_easy", "arc:easy"), ("winogrande",)):
+                          found = [name for name in aliases if name in catalog]
+                          if not found:
+                              print("lighteval/" + " or lighteval/".join(aliases) + ": absent")
+                          for name in found:
+                              score = catalog[name].get("primary_score") or {}
+                              metric = score.get("metric")
+                              if not isinstance(metric, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:_@+-]{0,127}", metric):
+                                  metric = "unspecified"
+                              print(f"lighteval/{name}: advertised (catalog primary metric: {metric})")
 
                   query = urlencode({"owner": owner, "limit": 1, "offset": 0})
                   page = get("jobs?" + query, "List jobs for the configured owner")

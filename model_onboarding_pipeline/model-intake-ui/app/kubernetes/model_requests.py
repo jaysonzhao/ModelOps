@@ -242,7 +242,8 @@ def garak_request_status(pr):
     if unknown or not selected:
         return {"garakBenchmarks": {"label": "Invalid benchmark selection", "profiles": labels}}
     states = {"complete": "Evaluation result available", "evidence_gaps": "Provider reports missing",
-              "evaluation_error": "Evaluation result unavailable due to an error"}
+              "evaluation_error": "Evaluation result unavailable due to an error",
+              "benchmark_failed": "EvalHub returned a failed verdict"}
     result = _task_report_status(pr, "garak-benchmark-reports", "garak-benchmarks", labels, states,
                                  expected_bucket=S3_SECURITY_BUCKET)
     return {"garakBenchmarks": result}

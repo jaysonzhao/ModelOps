@@ -38,7 +38,7 @@ The report records selected and aggregate verdicts and retains the original fail
 
 ## Update and verify
 
-1. Inspect the UI selector, review screen, Pipeline parameter, Task parameter, report schema, and viewer. Confirm all nine IDs are allowlisted and the checkbox defaults off. Verify the live provider catalog rather than assuming an ID is advertised.
+1. Inspect the UI selector, review screen, Pipeline parameters, producer and reporter Task parameters, report schema, and viewer. Confirm all nine IDs are allowlisted, the opt-in defaults off, and exactly one ID is selected. Verify the live provider catalog rather than assuming an ID is advertised.
 2. Verify that the pipeline service account can create EvalHub evaluations. Configure the reader owner as `system:serviceaccount:vllm:pipeline`; the installer configures this identity. `POLL_TIMEOUT_SECONDS=18000` allows five hours for the submitted job to finish.
 3. Run the component suites and publication round trip from the repository root:
 
@@ -57,12 +57,13 @@ The report records selected and aggregate verdicts and retains the original fail
 
    The rollout rebuilds the viewer and intake UI, installs the producer, reporter and verification Tasks, configures the read-only reader for `system:serviceaccount:vllm:pipeline`, and updates the root intake Pipeline. It does not change the separate `model-intake-promotion` Pipeline. Preserve the root intake Pipeline's ModelCar publication and automatic handoff.
 
-5. For a live test, enable reporting and select exactly one ID. Capture the root PipelineRun UID and `prepare-modelcar` digest. Verify the submitted job owner, tenant, tag, ID, provider, UID and digest; then verify its numeric results, the report Task's S3 manifest URI and the published report through the deployed viewer. Keep measured results distinct from pass/fail criteria.
+5. Confirm the submitter Task maps both Pipeline aliases into `BENCHMARK_ID` and `BENCHMARK_IDS`, including an empty legacy value; regression-test the empty-variable case so submission cannot fail with `KeyError: BENCHMARK_IDS`.
+6. For a live test, enable reporting and select exactly one ID. Capture the root PipelineRun UID and `prepare-modelcar` digest. Verify the submitted job owner, tenant, tag, ID, provider, UID and digest; then verify its numeric results, the report Task's S3 manifest URI and the published report through the deployed viewer. Keep measured results distinct from pass/fail criteria.
 
 The producer Task only registers the evaluation; EvalHub runs it asynchronously. The report Task waits up to five hours. For `quick`, use the proven bounded configuration: one generation, one parallel attempt, `lmrc.Profanity`, and a 900-second provider timeout. The producer rereads the projected service-account token for each API request so kubelet rotation remains effective.
 
 ## Intake-only tests
 
-If the test must stop before promotion, create a test-only copy of the root intake Pipeline with `create-promotion-handoff` and its handoff results removed. Do not modify or invoke the separate promotion Pipeline. Keep the PipelineRun, EvalHub result, and S3 report available for inspection. An expected failed benchmark criterion should block the intake gate while leaving the measured report visible.
+If the test must stop before promotion, create a test-only copy of the root intake Pipeline with `create-promotion-handoff` and its handoff results removed. Do not modify or invoke the separate promotion Pipeline. Keep the PipelineRun, EvalHub result, and S3 report available for inspection. With the default `garak-fail-on-criteria=false`, verify a measured report with failed criteria remains visible and does not block; separately set it to `true` to verify the fail-closed criteria path. Missing, invalid, or failed EvalHub evidence must still block handoff.
 
 See `model_onboarding_pipeline/garak-benchmarks/README.md` for staged evidence formats and verification rules, and `model_onboarding_pipeline/evalhub/vllm/README.md` for reader setup and tracing.

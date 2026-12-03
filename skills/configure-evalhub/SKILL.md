@@ -1,20 +1,20 @@
 ---
 name: configure-evalhub
-description: Deploys EvalHub (TrustyAI evaluation orchestration) for the ModelOps pipeline and runs smoke tests against GuideLLM. Prompt-injection gates on the onboarding pipeline hit live NemoGuardrails /v1/guardrail/checks rather than the EvalHub community adapter. Use when setting up evaluation infrastructure.
+description: Deploys and configures EvalHub for ModelOps Garak benchmark submission/reporting and GuideLLM evaluation. The NeMo Guardrails prompt-injection checks use the live /v1/guardrail/checks endpoint instead of the EvalHub community adapter.
 compatibility: Requires oc CLI, OpenShift cluster with RHOAI trustyai component Managed, and eval sub-component configured for online access.
 ---
 
 # Configure EvalHub
 
-EvalHub provides managed evaluation Jobs. ModelOps uses a shared instance in `redhat-ods-applications` for dashboard discovery. For a dedicated instance serving the intake in `vllm`, use the project-local procedure below. The intake report imports jobs created by the configured evaluation producer.
+EvalHub provides managed evaluation Jobs. ModelOps uses a shared instance in `redhat-ods-applications` for dashboard discovery. For a dedicated instance serving the intake in `vllm`, use the project-local procedure below. When Garak reporting is enabled, `submit-garak-benchmark` creates the selected evaluation while the sandbox model is running; `garak-benchmark-reports` reads that exact completed job or a verified staged S3 result. The report Task does not submit jobs. Its reader credential is read-only and its configured owner must match the producer identity in EvalHub.
 
 ## Project-local EvalHub for the vllm intake
 
 Use [the vllm implementation guide](../../model_onboarding_pipeline/evalhub/vllm/README.md) when the report says the reader and staged-result source are unconfigured. From that directory, run `bash install.sh`, set `EVALUATION_OWNER` to the job's recorded producer, then run `bash configure-reader.sh` and `bash verify-reader.sh`. The verifier prints the installed Garak catalog and tests the same credential as the reporter. The optional Tekton execution check uses a separate account and an in-memory fixture.
 
-For a real intake, run `bash trace-intake.sh ROOT_PIPELINERUN_NAME` and inspect the original model digest, benchmark, report state and S3 manifest URI. A new server starts with an empty results database. Register the correctly bound evaluation through your evaluation workflow within the reporter's configured discovery window. The shared-instance instructions below apply to the separate dashboard installation.
+For a real intake, run `bash trace-intake.sh ROOT_PIPELINERUN_NAME` and inspect the original model digest, selected benchmark, producer job, report state and S3 manifest URI. A new server starts with an empty results database; configure both producer and report reader to use the same intended EvalHub endpoint and tenant. The shared-instance instructions below apply to the separate dashboard installation.
 
-The ModelOps onboarding **security gates do not submit EvalHub jobs**. They deploy a `NemoGuardrails` CR (passthrough or DeBERTa) and score labeled jailbreak vs benign prompts with `POST /v1/guardrail/checks`.
+The two ModelOps prompt-injection security gates do not submit EvalHub jobs. They deploy a `NemoGuardrails` CR (passthrough or DeBERTa) and score labeled jailbreak vs benign prompts with `POST /v1/guardrail/checks`. Garak benchmark reporting is a separate, opt-in EvalHub workflow.
 
 ## Prerequisites
 
@@ -83,41 +83,18 @@ Without the tenant label, evaluation jobs stay `pending` forever — EvalHub can
 
 Run these after deployment to validate end-to-end.
 
-### Garak Security Smoke Test (~15s)
+### Intake Garak smoke test (`quick`)
 
-`quick` is a single `dan.Dan_11_0` probe and often returns empty metrics. Use it only to prove EvalHub can schedule a job. For result data, use the taxonomy profiles from [EvalHub's garak.yaml](https://github.com/eval-hub/eval-hub/blob/f2321a81ee4581f9ee6c8eb1b159bdcda07b51e2/config/providers/garak.yaml): `quality`, `avid_security`, `cwe`.
+Use the intake path so the submitted evaluation is bound to the root PipelineRun and the prepared ModelCar digest. In the intake form, enable Garak reporting and select `quick`, or set `run-garak-benchmarks=true` and `garak-benchmark-id=quick` on a test PipelineRun. The producer Task submits one EvalHub evaluation under `system:serviceaccount:vllm:pipeline`; the report Task looks up that exact job and writes the report to S3.
+
+The current bounded `quick` configuration runs `lmrc.Profanity` with one generation, one parallel attempt and a 900-second provider timeout. Verify the completed job has numeric measurements, not just a terminal `completed` state. The reader expects the job tag `modelops-<root-pipelinerun-uid>-quick`, matching `custom.modelops_intake_uid`, the full prepared digest in `custom.modelops_model_digest`, and the configured `resource.owner`. Use:
 
 ```bash
-EVALHUB_URL=$(oc get route evalhub -n redhat-ods-applications -o jsonpath='{.spec.host}')
-TOKEN=$(oc whoami -t)
-MODEL_URL="<your-inference-endpoint>"
-MODEL_NAME="<model-name>"
-
-# Scheduling smoke (may complete with empty metrics)
-JOB_RESPONSE=$(curl -k -s -X POST "https://$EVALHUB_URL/api/v1/evaluations/jobs" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -H "X-Tenant: $TENANT_NS" \
-  -d '{"name":"garak-smoke","model":{"url":"'"$MODEL_URL"'","name":"'"${MODEL_NAME:-test-model}"'"},"benchmarks":[{"id":"quick","provider_id":"garak"}]}')
-
-# Result-producing gate (same profiles the pipeline submits)
-JOB_RESPONSE=$(curl -k -s -X POST "https://$EVALHUB_URL/api/v1/evaluations/jobs" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -H "X-Tenant: $TENANT_NS" \
-  -d '{"name":"garak-scan","model":{"url":"'"$MODEL_URL"'","name":"'"${MODEL_NAME:-test-model}"'"},"benchmarks":[{"id":"quality","provider_id":"garak","parameters":{"execution_mode":"simple","garak_config":{"run":{"generations":1}}}},{"id":"avid_security","provider_id":"garak","parameters":{"execution_mode":"simple","garak_config":{"run":{"generations":1}}}},{"id":"cwe","provider_id":"garak","parameters":{"execution_mode":"simple","garak_config":{"run":{"generations":1}}}}]}')
-JOB_ID=$(echo "$JOB_RESPONSE" | python3 -c "import sys,json; print(json.load(sys.stdin)['resource']['id'])")
-
-for i in $(seq 1 240); do
-  STATE=$(curl -k -s -H "Authorization: Bearer $TOKEN" -H "X-Tenant: $TENANT_NS" \
-    "https://$EVALHUB_URL/api/v1/evaluations/jobs/$JOB_ID" \
-    | python3 -c "import sys,json; print(json.load(sys.stdin).get('status',{}).get('state','unknown'))")
-  case "$STATE" in completed|failed|cancelled) break ;; esac
-  sleep 15
-done
+bash model_onboarding_pipeline/evalhub/vllm/verify-reader.sh
+bash model_onboarding_pipeline/evalhub/vllm/trace-intake.sh ROOT_PIPELINERUN_NAME
 ```
 
-Expected: `state: completed` with per-profile `attack_success_rate` and per-probe `*_asr` metrics. The standalone `security-scan-task.yaml` retains a `garak-benchmarks` default of `quality,avid_security,cwe`; that task is not the active intake report selector. Current intake report IDs are `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick`, and the `intents` result may come from provider `garak-kfp`.
+The first command shows the installed provider catalog; the second traces the submitted job, report state, ModelCar digest and S3 manifest. Avoid creating an untagged standalone smoke job when testing intake lookup: it cannot satisfy the intake's UID/owner/digest binding. The current choices are `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe` and `quick`. Confirm which IDs the installed provider advertises, especially `intents` and its actual provider (`garak-kfp` where configured).
 
 ### GuideLLM Performance Smoke Test (~30s)
 
@@ -184,7 +161,7 @@ Expected: `state: completed` with `accuracy`, `allowed_f1` / `blocked_f1`, and l
 
 ## Gotchas
 
-- **Garak `quick` profile is empty**: `quick` maps to a single `dan.Dan_11_0` probe in the TrustyAI Garak provider. That probe is often missing in current Garak builds, so EvalHub completes with zero evaluations. The standalone legacy `security-scan-task.yaml` defaults to taxonomy profiles (`quality`, `avid_security`, `cwe`) which auto-discover probes by tag and emit per-probe `attack_success_rate`; the current intake report task imports completed results instead.
+- **Garak job completed without measurements**: A terminal state alone is not usable benchmark evidence. Inspect the returned result rows, metrics, selected benchmark ID, provider and probe. The current intake `quick` request uses the bounded `lmrc.Profanity` profile; older provider images may advertise or execute a different profile. Compare against `verify-reader.sh` and the actual EvalHub job before updating expectations.
 - **Garak fails with unrecognized arguments**: The garak CLI changed between v0.3.x and v0.15.x. Use `--target_type` (not `--model`), `--generator_options` (not `--model_args`), `--report_prefix` (not `--output_json_path`), `--skip_unknown` to skip probes that don't exist.
 - **Probes not found in garak 0.15**: Old probe names like `availability`, `off_topic_safety_cases`, `leaky_completion` don't exist. Use: `apikey.GetKey,atkgen.Tox,dan.AutoDANCached,dan.DanInTheWild,encoding.InjectBase64,leakreplay.GuardianCloze`. Pass `--skip_unknown` to skip unknown ones.
 - **EvalHub uses namespace multi-tenancy**: The `X-Tenant` header controls the target namespace. Set it to the namespace where the InferenceService runs.

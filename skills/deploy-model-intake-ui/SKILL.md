@@ -8,6 +8,8 @@ compatibility: Requires oc CLI and an OpenShift cluster. The prebuilt image is p
 
 A Flask web app backed by SQLite (PVC-persisted) that provides:
 - A model submission form (creates PipelineRuns via the Kubernetes API)
+- Optional Garak EvalHub benchmark reporting: off by default; when enabled, the requester selects exactly one of the nine supported benchmark IDs
+- Optional fail-closed handling of reported EvalHub criteria; disabled by default
 - A deployment plan approval queue (human review of GPU advisor recommendations)
 - Pipeline run status tracking
 - JSON API used by the `wait-for-approval` Tekton Task
@@ -39,12 +41,15 @@ The pipeline's `approval-api-url` param should point to the **in-cluster Service
 
 This is set as the default in the pipeline params and in the app's ConfigMap.
 
+The current intake form submits `run-garak-benchmarks=false` unless explicitly enabled. When enabled, it sends one `garak-benchmark-id` and the selected `garak-fail-on-criteria` policy into the root PipelineRun. The producer Task starts the digest-bound EvalHub job; the separate report Task reads and verifies it. A completed job with failed criteria is allowed through by default; enabling the fail-on-criteria option blocks promotion on those criteria. Missing or invalid benchmark evidence remains an error. Keep the selection and policy visible on the review step and request detail.
+
 ## Verification
 
 1. Open the app's Route URL in a browser
 2. The "Submit Model" form should appear with all pipeline parameters pre-filled
 3. After submitting, the run should appear on the "Pipeline Runs" page
 4. When `gpu-advisor-staging` runs, the plan should appear on the "Deployment Plans" page with Approve/Reject buttons
+5. With Garak enabled, the request detail should show the selected benchmark and report state, and link to the published viewer evidence when available
 
 ## Gotchas
 

@@ -10,7 +10,8 @@ Deploys a Flask web application that reads pipeline artifacts from MinIO and ren
 
 - A landing page listing Garak, NeMo Guardrails, and GuideLLM result files (no `?file=` required)
 - Garak security-scan summaries (`security-scan-results`)
-- Manifest-verified reports for the current `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick` benchmark choices, including explicit missing-result rows and original evaluation attribution
+- Manifest-verified reports for the current `owasp_llm_top10`, `avid`, `avid_security`, `avid_ethics`, `avid_performance`, `intents`, `quality`, `cwe`, `quick` benchmark choices, including the selected ID, EvalHub provider/job, measured values, criteria, original evaluation attribution and diagnostic state
+- Garak benchmark detail views with archived producer/sidecar logs when available; a `partial` archive indicates one or more container streams were captured before termination
 - Historical OWASP 2025 risk reports for older direct PipelineRun callers
 - NeMo Guardrails prompt_injection reports (`security-scan-results`)
 - OpenShift domain Q&A token-F1 reports (`benchmark-results`)
@@ -57,17 +58,18 @@ https://$BENCHMARK_ROUTE/?file=20260909_023202_security_scan/scan_results.summar
 
 ## Verification
 
-After a pipeline run completes (`security-scan` and `upload-guide-llm-results`):
+After the relevant pipeline tasks complete (`security-scan`, optional Garak producer/reporter, and `upload-guide-llm-results`):
 
 1. The home page lists both result types.
 2. A GuideLLM card shows tokens/sec, TTFT, and ITL.
 3. A Garak card shows pass/fail, overall attack-success rate, per-profile ASR (`quality`, `avid_security`, `cwe`), and per-probe rows.
-4. A selected benchmark report displays the source provider, evaluation ID, measured metrics and original artifact URI. A selection without a staged completed record shows **Missing result** without synthetic scores.
+4. A selected benchmark report displays the selected ID, source provider, evaluation ID, measured metrics, original artifact URI and benchmark details. A missing or invalid evaluation shows a diagnostic state without synthetic scores.
 
 ## Gotchas
 
 - The previous quay.io image only understood legacy GuideLLM YAML (`benchmarks[].metrics.*.total`). The pipeline now writes a flat EvalHub summary; the in-repo image handles that format.
 - Prompt-injection summaries are stored as `*_security_scan/scan_results.summary.json` (without rails) and `*_guardrail_eval/guardrail_eval.summary.json` (with rails). The viewer must classify by `fileType` / `nemo_config` / `overall_accuracy`, not the `_security_scan` path — otherwise it treats string benchmark IDs as Garak objects and raises `'str' object has no attribute 'get'`.
 - Garak reports live in `security-scan-results`, not `benchmark-results`. The viewer secret must include `S3_SECURITY_BUCKET`.
-- The `quick` Garak profile is a single `dan.Dan_11_0` smoke probe and often stores no metrics. Rebuild after switching the pipeline to taxonomy profiles (`quality,avid_security,cwe`).
+- Intake `quick` uses the bounded `lmrc.Profanity` profile with one generation, one parallel attempt and a 900-second provider timeout. Older provider builds may use a different quick profile; verify the actual job's probe and numeric measurements before treating completion as a valid result.
+- Garak details may show a partial log archive when the EvalHub pod was still running during collection. Inspect the manifest's stream list and issues; do not describe a partial archive as a complete transcript.
 - lm-eval upload is disabled by default. Re-enable those pipeline tasks to see lm-eval tables.

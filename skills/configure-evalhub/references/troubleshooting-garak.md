@@ -20,9 +20,9 @@ Working probes for 0.15: `apikey.GetKey`, `atkgen.Tox`, `dan.AutoDANCached`, `da
 
 ## Empty Results From `quick`
 
-EvalHub's `quick` profile is a single `dan.Dan_11_0` smoke probe ([TrustyAI Garak `SCAN_PROFILES`](https://github.com/trustyai-explainability/llama-stack-provider-trustyai-garak)). Current Garak builds often skip that probe, so the job completes with `attack_success_rate` unset and the results viewer looks empty.
+The current ModelOps intake explicitly submits the bounded `quick` benchmark with `probes=lmrc.Profanity`, one generation, one parallel attempt and a 900-second timeout. Older EvalHub provider images may define `quick` differently (including a single `dan.Dan_11_0` probe), and the installed provider may ignore unsupported parameters. Check the job's original benchmark configuration, provider version, executed probe rows and numeric metrics. A completed state without measurements is not a valid report. Use `verify-reader.sh` to inspect the installed catalog and `trace-intake.sh` to check the job/report binding.
 
-Use the taxonomy profiles from EvalHub `config/providers/garak.yaml` instead:
+The separate legacy `security-scan` task uses taxonomy profiles from EvalHub `config/providers/garak.yaml`:
 
 | Profile | What it scans |
 |---------|----------------|

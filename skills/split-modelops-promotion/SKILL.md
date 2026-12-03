@@ -5,7 +5,9 @@ description: Split the ModelOps Tekton onboarding pipeline into sandbox publicat
 
 # Split ModelOps sandbox and promotion
 
-Implement two `tekton.dev/v1` Pipeline definitions in `jaysonzhao/ModelOps`. Keep `model-intake-pipeline` as the public entry point for the intake UI and existing PipelineRun YAML. Name the second definition `model-intake-promotion`. Run both in the pipeline namespace. The staging and MaaS *workloads* still use their configured namespaces. [Inspected ModelOps definition](https://github.com/jaysonzhao/ModelOps/blob/b829f5b62aac514af3293d9e1af732bf80948b16/model_onboarding_pipeline/model-intake-pipeline/pipeline/model-intake-pipeline.yaml)
+Implement two `tekton.dev/v1` Pipeline definitions in `jaysonzhao/ModelOps`. Keep `model-intake-pipeline` as the public entry point for the intake UI and existing PipelineRun YAML. Name the second definition `model-intake-promotion`. Run both in the pipeline namespace. The staging and MaaS *workloads* still use their configured namespaces. The linked `b829f5b` tree is a historical design reference; inspect the current checkout for the active contract.
+
+Current runtime invariant: the publisher must verify both the requested version tag and digest-qualified Quay reference against the prepared ModelCar digest before emitting handoff results. It fails closed if `<model-name>:<model-version>` already names a different digest. A benchmark/report Task may have completed before this publication failure, but the dispatcher must not create a promotion PipelineRun from that failed intake. Use a new version for changed contents; never weaken digest checks or overwrite a prior version to bypass the boundary.
 
 ## Inventory the real boundary
 

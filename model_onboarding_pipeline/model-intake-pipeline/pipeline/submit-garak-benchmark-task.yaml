@@ -53,6 +53,8 @@ spec:
       value: $(params.model-digest)
     - name: BENCHMARK_ID
       value: $(params.benchmark-id)
+    - name: BENCHMARK_IDS
+      value: $(params.benchmark-ids)
     - name: MODEL_NAME
       value: $(params.model-name)
     - name: TARGET_NAMESPACE

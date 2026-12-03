@@ -60,6 +60,9 @@ class BenchmarkReportWiringTests(unittest.TestCase):
         self.assertEqual(producer_param_names, {"intake-uid", "model-digest", "benchmark-id", "benchmark-ids",
                                                   "model-name", "target-namespace", "target"})
         producer_script = self.submitter["steps"][0]["script"]
+        producer_env = {e["name"]: e.get("value") for e in self.submitter["steps"][0]["env"]}
+        self.assertEqual(producer_env["BENCHMARK_ID"], "$(params.benchmark-id)")
+        self.assertEqual(producer_env["BENCHMARK_IDS"], "$(params.benchmark-ids)")
         self.assertIn('"probes": "lmrc.Profanity"', producer_script)
         self.assertIn('"timeout_seconds": 900', producer_script)
         self.assertIn("garak-benchmark-reports", self.nodes["teardown-model"]["runAfter"])

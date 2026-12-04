@@ -78,6 +78,33 @@
 #configiq-result dd { margin: 0; }
 #configiq-result ul { padding-inline-start: 1.25rem; }
 
+#modelguard-preview {
+    margin-block: 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    overflow-wrap: anywhere;
+}
+#modelguard-preview summary { cursor: pointer; padding: .9rem 1rem; font-weight: 600; }
+#modelguard-preview summary:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -3px; }
+.modelguard-body { padding: 0 1rem 1rem; }
+.modelguard-body > p:first-child { margin-block: 0 .85rem; }
+.modelguard-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .75rem 1rem; }
+.modelguard-fields .form-group { min-width: 0; }
+.modelguard-fields label, #modelguard-alternate label { display: block; margin-bottom: .35rem; font-weight: 600; }
+.modelguard-fields input, .modelguard-fields select, #modelguard-alternate input { box-sizing: border-box; width: 100%; min-height: 2.5rem; }
+#modelguard-status { margin: .75rem 0 0; }
+#modelguard-status:empty { margin: 0; }
+.modelguard-stale { color: var(--color-warning, #805b00); font-weight: 600; }
+#modelguard-result { min-width: 0; overflow-wrap: anywhere; }
+#modelguard-result dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: .4rem 1rem; margin-block: .85rem; }
+#modelguard-result dt { color: var(--color-text-muted); }
+#modelguard-result dd { margin: 0; }
+#modelguard-result li { margin-block: .7rem; }
+#modelguard-result li p { margin-block: .3rem; }
+#modelguard-result details { margin-block: .35rem; }
+#modelguard-result details summary { padding: .35rem 0; font-weight: 500; }
+.modelguard-counts { font-weight: 600; }
+
 @media (max-width: 46rem) {
     body { flex-direction: column; }
     .sidebar { position: static; width: 100%; }
@@ -89,6 +116,8 @@
     }
     .nav-item { padding: .375rem .5rem; font-size: .8125rem; }
     .main-content { margin: 0; width: 100%; padding: 1rem; }
+    #modelguard-result dl { grid-template-columns: minmax(0, 1fr); gap: .15rem; }
+    #modelguard-result dd { margin-bottom: .35rem; }
 }
 @container (max-width: 29rem) {
     .wizard-step { padding-inline: .125rem; min-width: 0; overflow-wrap: anywhere; }

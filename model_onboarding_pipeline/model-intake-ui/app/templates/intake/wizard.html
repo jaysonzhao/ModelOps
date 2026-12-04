@@ -2,6 +2,7 @@
 {% block head %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/intake.css') }}">
 <script src="{{ url_for('static', filename='js/configiq.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/modelguard.js') }}" defer></script>
 {% endblock %}
 {% block content %}
 <div class="page-header">
@@ -111,6 +112,7 @@
         </div>
 
         {% include 'intake/configiq_preview.html' %}
+        {% include 'intake/modelguard_preview.html' %}
         <div class="wizard-actions">
             <div></div>
             <button type="button" class="btn btn-primary wizard-next">Next</button>
@@ -420,6 +422,7 @@
     </div>
 </form>
 <form id="configiq-inputs"></form>
+<form id="modelguard-inputs"></form>
 
 <script>
 (function() {

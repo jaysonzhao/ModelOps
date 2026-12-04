@@ -17,9 +17,13 @@ RUN DATABASE_URL=postgresql://build:build@127.0.0.1:5432/build npm run build:web
 
 FROM base AS runtime
 ARG SOURCE_REVISION=unknown
+ARG OVERLAY_REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/TimurRakhmatullin86/modelguard" \
-      org.opencontainers.image.revision="${SOURCE_REVISION}"
+      org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      io.modelops.overlay.revision="${OVERLAY_REVISION}"
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 \
+    MODELGUARD_UPSTREAM_REVISION=${SOURCE_REVISION} \
+    MODELGUARD_OVERLAY_REVISION=${OVERLAY_REVISION} \
     NPM_CONFIG_CACHE=/tmp/npm-cache XDG_CACHE_HOME=/tmp/.cache
 COPY --from=build --chown=0:0 /app /app
 RUN mkdir -p /app/packages/web/.next/cache \

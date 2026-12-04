@@ -10,6 +10,8 @@ Run the commands in Bash in order. Resolve `SKILL_DIR` to the directory containi
 set -euo pipefail
 NS=modelguard
 SOURCE_REVISION=b11b29e33055c5b1755c3c0c5b1eae8b5287e04b
+# Commit SHA of the ModelOps overlay that is copied into this upstream tree.
+OVERLAY_REVISION=${OVERLAY_REVISION:?Set this to the ModelOps commit containing the overlay}
 MG_WORKDIR="$PWD/modelguard-openshift-work"
 mkdir -p "$MG_WORKDIR"
 oc whoami
@@ -136,7 +138,8 @@ Use an available image-registry/push credential path. The default BuildConfig re
 ```bash
 IMAGE_TAG="${SOURCE_REVISION:0:12}-$(date -u +%Y%m%d%H%M%S)"
 oc process --local -f "$SKILL_DIR/assets/openshift/build.yaml" \
-  -p IMAGE_TAG="$IMAGE_TAG" -p SOURCE_REVISION="$SOURCE_REVISION" | oc -n "$NS" apply -f -
+  -p IMAGE_TAG="$IMAGE_TAG" -p SOURCE_REVISION="$SOURCE_REVISION" \
+  -p OVERLAY_REVISION="$OVERLAY_REVISION" | oc -n "$NS" apply -f -
 oc -n "$NS" start-build modelguard --from-dir="$MG_WORKDIR/source" --follow --wait
 IMAGE_REPO=$(oc -n "$NS" get imagestream modelguard -o jsonpath='{.status.dockerImageRepository}')
 IMAGE_DIGEST=$(oc -n "$NS" get imagestreamtag "modelguard:${IMAGE_TAG}" -o jsonpath='{.image.metadata.name}')

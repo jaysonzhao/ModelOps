@@ -1,0 +1,33 @@
+<details id="modelguard-preview" data-endpoint="{{ url_for('intake.modelguard_license_check') }}">
+    <summary>ModelGuard license check</summary>
+    <div class="modelguard-body">
+        <p>Run an optional license preview before continuing. It uses ModelGuard's built-in rules for the model ID; verify the model's license and any artifact-specific terms before approval. This does not download weights or inspect a remote repository's license file, revision, derivatives, or training data.</p>
+        <div id="modelguard-alternate" class="form-group" hidden>
+            <label for="modelguard-model-id">Hugging Face model ID for license check</label>
+            <input id="modelguard-model-id" form="modelguard-inputs" type="text" autocomplete="off" placeholder="organization/model">
+            <p id="modelguard-model-help" class="form-hint">Enter the Hugging Face model that corresponds to this S3, HTTPS, or OCI artifact. The artifact URL and tokenizer are not used as the license ID.</p>
+        </div>
+        <div class="modelguard-fields">
+            <div class="form-group">
+                <label for="modelguard-use-case">Use case</label>
+                <select id="modelguard-use-case" form="modelguard-inputs">
+                    <option value="commercial" selected>Commercial</option>
+                    <option value="saas">SaaS</option>
+                    <option value="medical">Medical</option>
+                    <option value="research">Research</option>
+                    <option value="education">Education</option>
+                    <option value="government">Government</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="modelguard-mau">Monthly active users (optional)</label>
+                <input id="modelguard-mau" form="modelguard-inputs" type="number" step="1" inputmode="numeric" placeholder="500000">
+                <p class="form-hint">Leave blank when unknown. Enter 0 to explicitly record zero; ModelGuard does not assess an MAU limit for blank or zero.</p>
+            </div>
+        </div>
+        <button id="modelguard-request" form="modelguard-inputs" type="button" class="btn btn-outline" aria-controls="modelguard-result">Check license</button>
+        <p id="modelguard-status" role="status" aria-live="polite" aria-atomic="true"></p>
+        <p id="modelguard-stale" class="modelguard-stale" hidden>Inputs changed — run the check again. The result below is stale.</p>
+        <div id="modelguard-result"></div>
+    </div>
+</details>

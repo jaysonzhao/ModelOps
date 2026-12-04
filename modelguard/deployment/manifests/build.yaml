@@ -56,6 +56,10 @@
                             {
                                 "name": "SOURCE_REVISION",
                                 "value": "b11b29e33055c5b1755c3c0c5b1eae8b5287e04b"
+                            },
+                            {
+                                "name": "OVERLAY_REVISION",
+                                "value": "unknown"
                             }
                         ],
                         "dockerfilePath": "Dockerfile.openshift"

@@ -37,3 +37,13 @@ CONFIGIQ_RECOMMEND_URL = os.environ.get(
     "CONFIGIQ_RECOMMEND_URL", "http://configiq-web.modelsizing.svc.cluster.local:3000/api/recommend"
 )
 CONFIGIQ_TIMEOUT_SECONDS = os.environ.get("CONFIGIQ_TIMEOUT_SECONDS", "95")
+
+MODELGUARD_CHECK_URL = os.environ.get(
+    "MODELGUARD_CHECK_URL", "http://modelguard.modellic.svc.cluster.local/api/license-check"
+)
+MODELGUARD_API_KEY_FILE = os.environ.get(
+    "MODELGUARD_API_KEY_FILE", "/var/run/secrets/modelguard/token"
+)
+MODELGUARD_TIMEOUT_SECONDS = os.environ.get("MODELGUARD_TIMEOUT_SECONDS", "20")
+MODELGUARD_CA_FILE = os.environ.get("MODELGUARD_CA_FILE", "")
+INTAKE_PUBLIC_ORIGIN = os.environ.get("INTAKE_PUBLIC_ORIGIN", "")

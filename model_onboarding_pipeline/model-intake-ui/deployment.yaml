@@ -35,6 +35,11 @@ data:
   SELF_INTERNAL_URL: "http://model-intake.vllm.svc.cluster.local:8080"
   CONFIGIQ_RECOMMEND_URL: "http://configiq-web.modelsizing.svc.cluster.local:3000/api/recommend"
   CONFIGIQ_TIMEOUT_SECONDS: "95"
+  MODELGUARD_CHECK_URL: "http://modelguard.modellic.svc.cluster.local/api/license-check"
+  MODELGUARD_API_KEY_FILE: "/var/run/secrets/modelguard/token"
+  MODELGUARD_TIMEOUT_SECONDS: "20"
+  MODELGUARD_CA_FILE: ""
+  INTAKE_PUBLIC_ORIGIN: ""
   DEFAULT_S3_ENDPOINT: "http://minio-service.s3-storage.svc.cluster.local:9000"
   # Preselect sharing for this GPU pool; dedicated/isolated remain available.
   DEFAULT_GPU_ISOLATION_POLICY: "shared"
@@ -205,6 +210,9 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: modelguard-api-key
+              mountPath: /var/run/secrets/modelguard
+              readOnly: true
           command:
             - gunicorn
             - --bind
@@ -245,6 +253,13 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: model-intake-data
+        - name: modelguard-api-key
+          secret:
+            secretName: modelguard-api-key
+            optional: true
+            items:
+              - key: token
+                path: token
       restartPolicy: Always
 
 ---

@@ -6,6 +6,8 @@ parameters:
     required: true
   - name: SOURCE_REVISION
     required: true
+  - name: OVERLAY_REVISION
+    required: true
   - name: NODE_IMAGE
     value: docker.io/library/node:22-bookworm-slim
 objects:
@@ -29,6 +31,7 @@ objects:
           buildArgs:
             - {name: NODE_IMAGE, value: '${NODE_IMAGE}'}
             - {name: SOURCE_REVISION, value: '${SOURCE_REVISION}'}
+            - {name: OVERLAY_REVISION, value: '${OVERLAY_REVISION}'}
       output:
         to: {kind: ImageStreamTag, name: 'modelguard:${IMAGE_TAG}'}
       resources:

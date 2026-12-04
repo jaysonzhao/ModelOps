@@ -6,6 +6,7 @@ import time
 from urllib.parse import urlsplit
 
 from flask import Blueprint, current_app, render_template, request, redirect, url_for
+from threading import BoundedSemaphore
 
 from app.config import (
     PIPELINE_NAMESPACE,
@@ -17,11 +18,12 @@ from app.config import (
 from app.kubernetes.model_requests import create_pipeline_run, resolve_evalhub_host
 from app.garak_profiles import GARAK_BENCHMARKS, normalize_profile_ids
 from app.assets import get_all_asset_types
-from app.services import configiq
+from app.services import configiq, modelguard
 
 logger = logging.getLogger(__name__)
 
 intake_bp = Blueprint("intake", __name__, url_prefix="/intake")
+_modelguard_slots = BoundedSemaphore(2)
 
 
 def _base_form_defaults():
@@ -236,6 +238,72 @@ def configiq_recommend():
         return result, 200, headers
     except configiq.RecommendationError as exc:
         return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}, exc.status, headers
+
+
+def _same_origin(actual, configured):
+    try:
+        origin = urlsplit(actual)
+        expected = urlsplit(configured)
+        if (origin.scheme not in {"http", "https"} or expected.scheme not in {"http", "https"}
+                or not origin.hostname or not expected.hostname
+                or origin.username is not None or origin.password is not None
+                or expected.username is not None or expected.password is not None
+                or origin.path or origin.query or origin.fragment
+                or expected.path or expected.query or expected.fragment):
+            return False
+        origin_port = origin.port or (443 if origin.scheme == "https" else 80)
+        expected_port = expected.port or (443 if expected.scheme == "https" else 80)
+        return (origin.scheme == expected.scheme
+                and origin.hostname.casefold() == expected.hostname.casefold()
+                and origin_port == expected_port)
+    except ValueError:
+        return False
+
+
+@intake_bp.post("/llm-model/modelguard/check")
+def modelguard_license_check():
+    headers = {"Cache-Control": "no-store"}
+    origin = request.headers.get("Origin")
+    expected_origin = current_app.config.get("INTAKE_PUBLIC_ORIGIN", "")
+    if origin is not None:
+        if origin == "null" or not _same_origin(origin, expected_origin):
+            error = modelguard.LicenseCheckError("INVALID_ORIGIN")
+            return {"status": "failed", "error": {"code": error.code, "message": str(error)}}, error.status, headers
+
+    if not request.is_json:
+        error = modelguard.LicenseCheckError("INVALID_JSON")
+        return {"status": "failed", "error": {"code": error.code, "message": str(error)}}, error.status, headers
+    raw = request.stream.read(modelguard.MAX_REQUEST_BYTES + 1)
+    if len(raw) > modelguard.MAX_REQUEST_BYTES:
+        error = modelguard.LicenseCheckError("INVALID_REQUEST")
+        return {"status": "failed", "error": {"code": error.code, "message": str(error)}}, error.status, headers
+    try:
+        fields = modelguard._decode_json(raw)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        error = modelguard.LicenseCheckError("INVALID_JSON")
+        return {"status": "failed", "error": {"code": error.code, "message": str(error)}}, error.status, headers
+    try:
+        fields = modelguard.build_request(fields)
+    except modelguard.LicenseCheckError as error:
+        return {"status": "failed", "error": {"code": error.code, "message": str(error)}}, error.status, headers
+
+    if not _modelguard_slots.acquire(blocking=False):
+        error = modelguard.LicenseCheckError("MODELGUARD_BUSY")
+        return {"status": "failed", "error": {"code": error.code, "message": str(error)}}, error.status, headers
+    try:
+        try:
+            result = modelguard.check_license(
+                current_app.config.get("MODELGUARD_CHECK_URL", ""),
+                current_app.config.get("MODELGUARD_TIMEOUT_SECONDS", "20"),
+                current_app.config.get("MODELGUARD_API_KEY_FILE", ""),
+                current_app.config.get("MODELGUARD_CA_FILE", ""),
+                fields,
+            )
+            return result, 200, headers
+        except modelguard.LicenseCheckError as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}, exc.status, headers
+    finally:
+        _modelguard_slots.release()
 
 
 @intake_bp.route("/submit", methods=["POST"])

@@ -1,0 +1,36 @@
+# Targeted live rollout patch. It preserves the existing intake ConfigMap,
+# Deployment settings, ConfigIQ values, PVC, probes, and environment sources.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: model-intake-config
+  namespace: vllm
+data:
+  MODELGUARD_CHECK_URL: "http://modelguard.modellic.svc.cluster.local/api/license-check"
+  MODELGUARD_API_KEY_FILE: "/var/run/secrets/modelguard/token"
+  MODELGUARD_TIMEOUT_SECONDS: "20"
+  MODELGUARD_CA_FILE: ""
+  INTAKE_PUBLIC_ORIGIN: ""
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-intake
+  namespace: vllm
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          volumeMounts:
+            - name: modelguard-api-key
+              mountPath: /var/run/secrets/modelguard
+              readOnly: true
+      volumes:
+        - name: modelguard-api-key
+          secret:
+            secretName: modelguard-api-key
+            optional: true
+            items:
+              - key: token
+                path: token

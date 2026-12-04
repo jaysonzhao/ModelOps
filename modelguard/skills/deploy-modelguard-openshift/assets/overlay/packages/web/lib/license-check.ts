@@ -163,7 +163,7 @@ function runCli(args: string[]): Promise<Buffer> {
         resolve(output);
         return;
       }
-      const code = (error as NodeJS.ErrnoException).code;
+      const code = (error as NodeJS.ErrnoException & { code?: string | number }).code;
       if (code === 1) {
         resolve(output);
         return;

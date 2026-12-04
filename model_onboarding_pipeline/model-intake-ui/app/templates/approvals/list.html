@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="page-header">
-    <h1>Approvals</h1>
+    <h1>Admission Approvals</h1>
     <p>Review and approve or reject deployment plans from capacity recommendations.</p>
 </div>
 
@@ -13,7 +13,8 @@
                 <thead>
                     <tr>
                         <th>Plan ID</th>
-                        <th>Model</th>
+                        <th>Asset</th>
+                        <th>Asset Type</th>
                         <th>Namespace</th>
                         <th>Capacity Status</th>
                         <th>Decision</th>
@@ -26,6 +27,7 @@
                     <tr>
                         <td><a href="/approvals/{{ plan.plan_id }}">{{ plan.plan_id[:20] }}...</a></td>
                         <td>{{ plan.model_name or plan.model_id or '—' }}</td>
+                        <td>{{ plan.asset_type_label | default('LLM Model') }}</td>
                         <td>{{ plan.target_namespace or '—' }}</td>
                         <td>
                             <span class="badge {{ 'badge-success' if plan.plan_status == 'CAPACITY_AVAILABLE' else 'badge-danger' if plan.plan_status == 'NO_CAPACITY' else 'badge-warning' }}">

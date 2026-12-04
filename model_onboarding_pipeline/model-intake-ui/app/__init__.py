@@ -39,6 +39,14 @@ def create_app():
     app.jinja_env.filters["status_badge_class"] = status_badge_class
     app.jinja_env.filters["stage_progress_badge_class"] = stage_progress_badge_class
 
+    @app.context_processor
+    def _ui_globals():
+        import os
+        return {
+            "admin_username": os.environ.get("ADMIN_USERNAME", "admin"),
+            "app_version": os.environ.get("APP_VERSION", "1.0"),
+        }
+
     @app.route("/healthz")
     def healthz():
         from datetime import datetime, timezone

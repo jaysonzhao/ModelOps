@@ -7,3 +7,9 @@ __pycache__/
 *.pyc
 .idea/
 .vscode/
+.obsidian/
+report/
+plan/
+backup/
+**/.venv/
+**/*.db

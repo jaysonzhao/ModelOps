@@ -34,6 +34,11 @@ def init_db():
         )
     """)
     conn.commit()
+    try:
+        conn.execute("ALTER TABLE plans ADD COLUMN asset_type TEXT")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
     conn.close()
 
 
@@ -60,7 +65,7 @@ def upsert_plan(data):
             UPDATE plans SET
                 pipelinerun_name=?, model_id=?, model_name=?, target_namespace=?,
                 requested_by=?, plan_status=?, recommendation_md=?, deployment_options=?,
-                gpu_inventory=?, recommended_vllm_command=?, updated_at=?
+                gpu_inventory=?, recommended_vllm_command=?, asset_type=?, updated_at=?
             WHERE plan_id=?
         """, (
             data.get("pipelinerun_name", ""),
@@ -73,6 +78,7 @@ def upsert_plan(data):
             data.get("deployment_options", ""),
             data.get("gpu_inventory", ""),
             data.get("recommended_vllm_command", ""),
+            data.get("asset_type"),
             now,
             data["plan_id"],
         ))
@@ -80,8 +86,8 @@ def upsert_plan(data):
         conn.execute("""
             INSERT INTO plans (plan_id, pipelinerun_name, model_id, model_name, target_namespace,
                                requested_by, plan_status, recommendation_md, deployment_options,
-                               gpu_inventory, recommended_vllm_command, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               gpu_inventory, recommended_vllm_command, asset_type, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             data["plan_id"],
             data.get("pipelinerun_name", ""),
@@ -94,6 +100,7 @@ def upsert_plan(data):
             data.get("deployment_options", ""),
             data.get("gpu_inventory", ""),
             data.get("recommended_vllm_command", ""),
+            data.get("asset_type"),
             now,
             now,
         ))

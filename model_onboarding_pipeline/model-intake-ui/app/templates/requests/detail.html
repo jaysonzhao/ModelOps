@@ -23,7 +23,8 @@
     <div class="card-header">Spec</div>
     <div class="card-body" style="font-size:13px">
         <table>
-            <tr><td style="font-weight:600;padding:4px 24px 4px 0;width:180px">Model Source</td><td>{{ spec.model.sourceType if spec.model else '—' }}</td></tr>
+            <tr><td style="font-weight:600;padding:4px 24px 4px 0;width:180px">Asset Type</td><td>{{ request.assetTypeLabel | default('LLM Model') }}</td></tr>
+            <tr><td style="font-weight:600;padding:4px 24px 4px 0">Model Source</td><td>{{ spec.model.sourceType if spec.model else '—' }}</td></tr>
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Model URI</td><td>{{ spec.model.uri if spec.model else '—' }}</td></tr>
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Model Name</td><td>{{ spec.model.name if spec.model else '—' }}</td></tr>
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Lifecycle Profile</td><td>{{ spec.lifecycleProfile or '—' }}</td></tr>

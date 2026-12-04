@@ -4,6 +4,7 @@ from flask import Blueprint, render_template, request, redirect, url_for, jsonif
 from app.services.approval_service import (
     init_db, list_plans, get_plan, upsert_plan, decide_plan, get_plan_by_pipelinerun,
 )
+from app.assets import get_asset
 
 approvals_bp = Blueprint("approvals", __name__, url_prefix="/approvals")
 
@@ -13,9 +14,16 @@ def _ensure_db():
     init_db()
 
 
+def _asset_label(asset_type_id):
+    asset = get_asset(asset_type_id or "llm-model") if asset_type_id else None
+    return (asset or get_asset("llm-model") or {}).get("label", "LLM Model")
+
+
 @approvals_bp.route("/")
 def list_page():
     plans = list_plans()
+    for plan in plans:
+        plan["asset_type_label"] = _asset_label(plan.get("asset_type"))
     return render_template("approvals/list.html", plans=plans, active_page="approvals")
 
 
@@ -38,13 +46,19 @@ def detail(plan_id):
     recommendation = plan.get("recommendation_md", "")
     vllm_cmd = plan.get("recommended_vllm_command", "")
 
+    asset_type_id = plan.get("asset_type") or "llm-model"
+    asset_def = get_asset(asset_type_id)
+    asset_type_label = (asset_def or get_asset("llm-model") or {}).get("label", "LLM Model")
+    approval_template = (asset_def or {}).get("approval_template") or "approvals/no_template.html"
+
     return render_template(
-        "approvals/detail.html",
+        approval_template,
         plan=plan,
         options=options,
         inventory=inventory,
         recommendation=recommendation,
         vllm_cmd=vllm_cmd,
+        asset_type_label=asset_type_label,
         active_page="approvals",
     )
 
@@ -86,6 +100,7 @@ def api_plans():
         "deployment_options": json.dumps(data.get("deployment_options", {})),
         "gpu_inventory": json.dumps(data.get("gpu_inventory", {})),
         "recommended_vllm_command": data.get("recommended_vllm_command", ""),
+        "asset_type": data.get("asset_type"),
     }
     upsert_plan(upsert_data)
     return jsonify({"status": "created", "plan_id": plan_id})

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/intake.css') }}">
+{% endblock %}
+{% block content %}
+<div class="page-header">
+    <h1>New Request</h1>
+    <p>Select the type of AI Asset you want to onboard.</p>
+</div>
+
+<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;max-width:900px">
+    {% for asset in asset_types %}
+    {% if asset.request_enabled %}
+    <a href="{{ asset.request_route }}" class="asset-type-card card">
+        <div class="card-body" style="display:flex;flex-direction:column;gap:10px;padding:20px">
+            <div style="font-size:15px;font-weight:700;color:var(--color-text)">{{ asset.label }}</div>
+            <div class="form-hint" style="margin:0;flex:1">{{ asset.description }}</div>
+        </div>
+    </a>
+    {% else %}
+    <div class="card" style="opacity:0.5;cursor:not-allowed">
+        <div class="card-body" style="display:flex;flex-direction:column;gap:10px;padding:20px">
+            <div style="font-size:15px;font-weight:700">{{ asset.label }}</div>
+            <div class="form-hint" style="margin:0;flex:1">{{ asset.description }}</div>
+            <span style="font-size:12px;color:var(--color-text-muted);padding:2px 0">Request form is not available yet.</span>
+        </div>
+    </div>
+    {% endif %}
+    {% endfor %}
+</div>
+{% endblock %}

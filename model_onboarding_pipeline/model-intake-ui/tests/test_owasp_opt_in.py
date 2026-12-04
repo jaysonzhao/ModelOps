@@ -60,7 +60,7 @@ class OptInTests(unittest.TestCase):
 
     def test_defaults_and_disabled_submission(self):
         client = self.app.test_client()
-        html = client.get("/intake/").get_data(as_text=True)
+        html = client.get("/intake/llm-model/").get_data(as_text=True)
         form = BenchmarkInputs(html)
         self.assertEqual(tuple(form.options), ("", *IDS))
         self.assertNotIn("checked", form.toggle)

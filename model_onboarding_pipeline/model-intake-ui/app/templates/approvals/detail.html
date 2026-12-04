@@ -10,14 +10,15 @@
             {% if plan.decided_by %} decided by {{ plan.decided_by }}{% endif %}
         </p>
     </div>
-    <a href="/approvals" class="btn btn-outline">Back to Approvals</a>
+    <a href="/approvals" class="btn btn-outline">Back to Admission Approvals</a>
 </div>
 
 <div class="card">
     <div class="card-header">Plan Details</div>
     <div class="card-body" style="font-size:13px">
         <table>
-            <tr><td style="font-weight:600;padding:4px 24px 4px 0;width:180px">Model</td><td>{{ plan.model_name or plan.model_id or '—' }}</td></tr>
+            <tr><td style="font-weight:600;padding:4px 24px 4px 0;width:180px">Asset Type</td><td>{{ asset_type_label | default('LLM Model') }}</td></tr>
+            <tr><td style="font-weight:600;padding:4px 24px 4px 0">Asset Name</td><td>{{ plan.model_name or plan.model_id or '—' }}</td></tr>
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Target Namespace</td><td>{{ plan.target_namespace or '—' }}</td></tr>
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Requested By</td><td>{{ plan.requested_by or '—' }}</td></tr>
             <tr><td style="font-weight:600;padding:4px 24px 4px 0">Plan Status</td><td>

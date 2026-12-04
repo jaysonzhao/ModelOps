@@ -2,8 +2,8 @@
 {% block content %}
 <div class="page-header" style="display:flex;justify-content:space-between;align-items:flex-start">
     <div>
-        <h1>Model Requests</h1>
-        <p>All model onboarding requests from Kubernetes (source of truth).</p>
+        <h1>All Requests</h1>
+        <p>All AI Asset onboarding requests.</p>
     </div>
     <a href="/intake" class="btn btn-primary">+ New Request</a>
 </div>
@@ -26,7 +26,8 @@
                 <thead>
                     <tr>
                         <th>Name</th>
-                        <th>Model</th>
+                        <th>Asset Type</th>
+                        <th>Asset</th>
                         <th>Namespace</th>
                         <th>Phase</th>
                         <th>Ready</th>
@@ -43,6 +44,7 @@
                     {% set ready = (status.phase == 'Succeeded') or (conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0) %}
                     <tr>
                         <td><a href="/requests/{{ meta.name }}">{{ meta.name }}</a></td>
+                        <td>{{ item.assetTypeLabel | default('LLM Model') }}</td>
                         <td>{{ spec.model.uri if spec.model else '—' }}</td>
                         <td>{{ meta.namespace }}</td>
                         <td>
@@ -61,7 +63,7 @@
         {% else %}
         <div class="empty-state">
             <svg viewBox="0 0 24 24"><path fill="currentColor" d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/></svg>
-            <h3>No model requests found</h3>
+            <h3>No asset requests found</h3>
             <p>Create a new request to get started.</p>
             <a href="/intake" class="btn btn-primary" style="margin-top:12px">+ New Request</a>
         </div>

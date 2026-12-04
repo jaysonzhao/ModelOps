@@ -181,7 +181,7 @@ spec:
       serviceAccountName: model-intake
       containers:
         - name: app
-          image: image-registry.openshift-image-registry.svc:5000/vllm/model-intake-ui:latest
+          image: quay.io/rh-demos/saia-console:v1.2
           imagePullPolicy: Always
           ports:
             - containerPort: 8080
@@ -192,6 +192,8 @@ spec:
             - secretRef:
                 name: model-intake-secrets
           env:
+            - name: APP_VERSION
+              value: "v1.2"
             - name: S3_SECURITY_BUCKET
               valueFrom:
                 secretKeyRef:

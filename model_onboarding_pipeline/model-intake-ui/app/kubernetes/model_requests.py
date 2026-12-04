@@ -304,11 +304,17 @@ def _task_report_status(pr, task_name, directory, selected_labels, states, expec
 def pipelinerun_as_request(pr):
     """Present a Tekton PipelineRun as a ModelRequest-shaped dict for the UI."""
     meta = pr.get("metadata", {})
+    labels = meta.get("labels") or {}
     params = _pipelinerun_params(pr)
     phase = _pipelinerun_phase(pr)
     ready = phase == "Succeeded"
     model_uri = params.get("source-uri") or params.get("model-id") or params.get("model-name") or meta.get("name", "")
+    asset_type_id = labels.get("modelops.example.io/asset-type", "llm-model")
+    from app.assets import get_asset
+    asset_def = get_asset(asset_type_id) or {}
     return {
+        "assetType": asset_type_id,
+        "assetTypeLabel": asset_def.get("label", "LLM Model"),
         "metadata": {
             "name": meta.get("name", ""),
             "namespace": meta.get("namespace", PIPELINE_NAMESPACE),
@@ -408,7 +414,8 @@ def create_pipeline_run(name, params, namespace=None):
             "name": name,
             "namespace": ns,
             "labels": {"app.kubernetes.io/created-by": "model-intake-ui",
-                       "modelops.example.io/phase": "sandbox"},
+                       "modelops.example.io/phase": "sandbox",
+                       "modelops.example.io/asset-type": "llm-model"},
         },
         "spec": {
             "pipelineRef": {"name": PIPELINE_NAME},

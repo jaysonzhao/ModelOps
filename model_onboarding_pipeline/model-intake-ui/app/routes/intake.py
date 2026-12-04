@@ -15,6 +15,7 @@ from app.config import (
 )
 from app.kubernetes.model_requests import create_pipeline_run, resolve_evalhub_host
 from app.garak_profiles import GARAK_BENCHMARKS, normalize_profile_ids
+from app.assets import get_all_asset_types
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +202,12 @@ def _pipeline_params_from_form(form_data):
 
 
 @intake_bp.route("/")
+def type_select():
+    from app.assets import get_all_asset_types
+    return render_template("intake/type_select.html", asset_types=get_all_asset_types(), active_page="intake")
+
+
+@intake_bp.route("/llm-model/")
 def intake_form():
     return render_template(
         "intake/wizard.html", defaults=_base_form_defaults(), benchmarks=GARAK_BENCHMARKS,
@@ -210,6 +217,11 @@ def intake_form():
 
 @intake_bp.route("/submit", methods=["POST"])
 def submit():
+    if request.form.get("asset-type", "llm-model") != "llm-model":
+        return render_template(
+            "intake/type_select.html", asset_types=get_all_asset_types(), active_page="intake",
+        ), 400
+
     form_data = {**_base_form_defaults(), **request.form.to_dict()}
 
     model_source = form_data.get("model-source", "huggingface")

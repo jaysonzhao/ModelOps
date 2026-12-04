@@ -4,7 +4,10 @@
 {% endblock %}
 {% block content %}
 <div class="page-header">
-    <h1>New Model Request</h1>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:4px">
+        <a href="/intake" style="font-size:13px;color:var(--color-text-muted);text-decoration:none">← Change Asset Type</a>
+    </div>
+    <h1>New LLM Model Request</h1>
     <p>Submit a model source for sandbox checks, publish its ModelCar, and trigger promotion automatically.</p>
 </div>
 
@@ -22,6 +25,7 @@
 {% endif %}
 
 <form method="POST" action="/intake/submit" class="wizard-form wizard-container" data-start-step="{{ start_step }}">
+    <input type="hidden" name="asset-type" value="llm-model">
     <div class="wizard-steps">
         <div class="wizard-step active">
             <span class="step-number">1</span> Model

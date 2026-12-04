@@ -146,7 +146,7 @@ function runCli(args: string[]): Promise<Buffer> {
     PATH: process.env.PATH || '/usr/bin:/bin',
     HOME: '/tmp',
     TMPDIR: '/tmp',
-    NODE_ENV: 'production',
+    NODE_ENV: 'production' as const,
     LANG: 'C.UTF-8',
   };
   return new Promise((resolve, reject) => {

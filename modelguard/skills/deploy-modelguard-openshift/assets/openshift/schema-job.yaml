@@ -1,0 +1,48 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata: {name: modelguard-schema}
+parameters:
+  - {name: IMAGE_REF, required: true}
+objects:
+  - apiVersion: batch/v1
+    kind: Job
+    metadata:
+      generateName: modelguard-schema-
+      labels: {app.kubernetes.io/name: modelguard}
+    spec:
+      activeDeadlineSeconds: 600
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: modelguard
+            app.kubernetes.io/component: schema
+        spec:
+          serviceAccountName: modelguard
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: schema
+              image: '${IMAGE_REF}'
+              imagePullPolicy: IfNotPresent
+              command: [node, node_modules/prisma/build/index.js]
+              args: [db, push, --schema, packages/web/prisma/schema.prisma, --skip-generate]
+              env:
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef: {name: modelguard-database, key: DATABASE_URL}
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: '1', memory: 1Gi}
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              volumeMounts:
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: tmp
+              emptyDir: {sizeLimit: 256Mi}

@@ -1,0 +1,40 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata: {name: modelguard-build}
+parameters:
+  - name: IMAGE_TAG
+    required: true
+  - name: SOURCE_REVISION
+    required: true
+  - name: NODE_IMAGE
+    value: docker.io/library/node:22-bookworm-slim
+objects:
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata:
+      name: modelguard
+      labels: {app.kubernetes.io/name: modelguard}
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata:
+      name: modelguard
+      labels: {app.kubernetes.io/name: modelguard}
+    spec:
+      runPolicy: Serial
+      source: {type: Binary, binary: {}}
+      strategy:
+        type: Docker
+        dockerStrategy:
+          dockerfilePath: Dockerfile.openshift
+          buildArgs:
+            - {name: NODE_IMAGE, value: '${NODE_IMAGE}'}
+            - {name: SOURCE_REVISION, value: '${SOURCE_REVISION}'}
+      output:
+        to: {kind: ImageStreamTag, name: 'modelguard:${IMAGE_TAG}'}
+      resources:
+        requests: {cpu: '500m', memory: 1Gi}
+        limits: {cpu: '2', memory: 4Gi}
+      completionDeadlineSeconds: 1800
+      successfulBuildsHistoryLimit: 2
+      failedBuildsHistoryLimit: 2
+      triggers: []

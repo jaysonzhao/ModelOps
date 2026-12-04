@@ -30,3 +30,7 @@ For a benchmark report, enable the option in the intake form and choose one benc
 The repository includes implementation guides for ModelCar publication, the promotion pipeline, Garak benchmark reporting, and historical OWASP assessments. [ModelOps skills](skills/README.md)
 
 The separate [ConfigIQ deployment and skill bundle](configiq/README.md) keeps the CPU-based sizing service, its deployment artifacts, and GPU-advisor integration notes outside the intake/promotion pipeline sources.
+
+## ModelGuard
+
+The standalone [ModelGuard deployment bundle](modelguard/README.md) contains its OpenShift deployment artifacts and the `deploy-modelguard-openshift` skill. It runs in the `modellic` project and is separate from the ModelOps intake and promotion pipelines.

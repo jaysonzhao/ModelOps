@@ -1,0 +1,246 @@
+{
+    "kind": "List",
+    "apiVersion": "v1",
+    "metadata": {},
+    "items": [
+        {
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "metadata": {
+                "labels": {
+                    "app.kubernetes.io/name": "modelguard"
+                },
+                "name": "modelguard-postgresql"
+            },
+            "spec": {
+                "accessModes": [
+                    "ReadWriteOnce"
+                ],
+                "resources": {
+                    "requests": {
+                        "storage": "10Gi"
+                    }
+                },
+                "storageClassName": "gp3-csi"
+            }
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "labels": {
+                    "app.kubernetes.io/name": "modelguard"
+                },
+                "name": "modelguard-postgresql"
+            },
+            "spec": {
+                "ports": [
+                    {
+                        "name": "postgresql",
+                        "port": 5432,
+                        "targetPort": "postgresql"
+                    }
+                ],
+                "selector": {
+                    "app.kubernetes.io/component": "database",
+                    "app.kubernetes.io/name": "modelguard"
+                },
+                "type": "ClusterIP"
+            }
+        },
+        {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "labels": {
+                    "app.kubernetes.io/name": "modelguard"
+                },
+                "name": "modelguard-postgresql"
+            },
+            "spec": {
+                "replicas": 1,
+                "selector": {
+                    "matchLabels": {
+                        "app.kubernetes.io/component": "database",
+                        "app.kubernetes.io/name": "modelguard"
+                    }
+                },
+                "strategy": {
+                    "type": "Recreate"
+                },
+                "template": {
+                    "metadata": {
+                        "labels": {
+                            "app.kubernetes.io/component": "database",
+                            "app.kubernetes.io/name": "modelguard"
+                        }
+                    },
+                    "spec": {
+                        "automountServiceAccountToken": false,
+                        "containers": [
+                            {
+                                "env": [
+                                    {
+                                        "name": "POSTGRESQL_USER",
+                                        "value": "modelguard"
+                                    },
+                                    {
+                                        "name": "POSTGRESQL_DATABASE",
+                                        "value": "modelguard"
+                                    },
+                                    {
+                                        "name": "POSTGRESQL_PASSWORD",
+                                        "valueFrom": {
+                                            "secretKeyRef": {
+                                                "key": "POSTGRESQL_PASSWORD",
+                                                "name": "modelguard-database"
+                                            }
+                                        }
+                                    }
+                                ],
+                                "image": "registry.redhat.io/rhel9/postgresql-16:latest",
+                                "imagePullPolicy": "IfNotPresent",
+                                "livenessProbe": {
+                                    "exec": {
+                                        "command": [
+                                            "pg_isready",
+                                            "-h",
+                                            "127.0.0.1",
+                                            "-p",
+                                            "5432"
+                                        ]
+                                    },
+                                    "failureThreshold": 3,
+                                    "periodSeconds": 30,
+                                    "timeoutSeconds": 3
+                                },
+                                "name": "postgresql",
+                                "ports": [
+                                    {
+                                        "containerPort": 5432,
+                                        "name": "postgresql"
+                                    }
+                                ],
+                                "readinessProbe": {
+                                    "exec": {
+                                        "command": [
+                                            "pg_isready",
+                                            "-h",
+                                            "127.0.0.1",
+                                            "-p",
+                                            "5432"
+                                        ]
+                                    },
+                                    "periodSeconds": 10,
+                                    "timeoutSeconds": 3
+                                },
+                                "resources": {
+                                    "limits": {
+                                        "cpu": "1",
+                                        "memory": "1Gi"
+                                    },
+                                    "requests": {
+                                        "cpu": "100m",
+                                        "memory": "256Mi"
+                                    }
+                                },
+                                "securityContext": {
+                                    "allowPrivilegeEscalation": false,
+                                    "capabilities": {
+                                        "drop": [
+                                            "ALL"
+                                        ]
+                                    }
+                                },
+                                "startupProbe": {
+                                    "exec": {
+                                        "command": [
+                                            "pg_isready",
+                                            "-h",
+                                            "127.0.0.1",
+                                            "-p",
+                                            "5432"
+                                        ]
+                                    },
+                                    "failureThreshold": 60,
+                                    "periodSeconds": 5
+                                },
+                                "volumeMounts": [
+                                    {
+                                        "mountPath": "/var/lib/pgsql/data",
+                                        "name": "data"
+                                    }
+                                ]
+                            }
+                        ],
+                        "securityContext": {
+                            "runAsNonRoot": true,
+                            "seccompProfile": {
+                                "type": "RuntimeDefault"
+                            }
+                        },
+                        "serviceAccountName": "modelguard",
+                        "volumes": [
+                            {
+                                "name": "data",
+                                "persistentVolumeClaim": {
+                                    "claimName": "modelguard-postgresql"
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {
+                "labels": {
+                    "app.kubernetes.io/name": "modelguard"
+                },
+                "name": "modelguard-database"
+            },
+            "spec": {
+                "ingress": [
+                    {
+                        "from": [
+                            {
+                                "podSelector": {
+                                    "matchExpressions": [
+                                        {
+                                            "key": "app.kubernetes.io/component",
+                                            "operator": "In",
+                                            "values": [
+                                                "web",
+                                                "schema"
+                                            ]
+                                        }
+                                    ],
+                                    "matchLabels": {
+                                        "app.kubernetes.io/name": "modelguard"
+                                    }
+                                }
+                            }
+                        ],
+                        "ports": [
+                            {
+                                "port": 5432,
+                                "protocol": "TCP"
+                            }
+                        ]
+                    }
+                ],
+                "podSelector": {
+                    "matchLabels": {
+                        "app.kubernetes.io/component": "database",
+                        "app.kubernetes.io/name": "modelguard"
+                    }
+                },
+                "policyTypes": [
+                    "Ingress"
+                ]
+            }
+        }
+    ]
+}

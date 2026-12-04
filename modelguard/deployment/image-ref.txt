@@ -1,0 +1,1 @@
+image-registry.openshift-image-registry.svc:5000/modellic/modelguard@sha256:02375c14bf42f749685923fa7dbb7ad625c5f8f1b7f01f53bc697746b857fb74

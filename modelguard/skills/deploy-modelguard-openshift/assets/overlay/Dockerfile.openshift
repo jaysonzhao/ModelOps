@@ -1,0 +1,33 @@
+ARG NODE_IMAGE=docker.io/library/node:22-bookworm-slim
+FROM ${NODE_IMAGE} AS base
+USER 0
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+
+FROM base AS build
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY . .
+RUN npm ci --include=dev --no-audit --no-fund \
+    && npm run build:shared \
+    && npm run build:cli \
+    && ./node_modules/.bin/prisma generate --schema packages/web/prisma/schema.prisma
+# Build-time value only; never inject real deployment credentials at build time.
+RUN DATABASE_URL=postgresql://build:build@127.0.0.1:5432/build npm run build:web
+
+FROM base AS runtime
+ARG SOURCE_REVISION=unknown
+LABEL org.opencontainers.image.source="https://github.com/TimurRakhmatullin86/modelguard" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}"
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 \
+    NPM_CONFIG_CACHE=/tmp/npm-cache XDG_CACHE_HOME=/tmp/.cache
+COPY --from=build --chown=0:0 /app /app
+RUN mkdir -p /app/packages/web/.next/cache \
+    && chgrp -R 0 /app/packages/web/.next/cache \
+    && chmod -R g=u /app/packages/web/.next/cache \
+    && chmod -R a+rX /app
+USER 1001
+EXPOSE 3000
+# Keep the locked workspace dependencies and Prisma CLI for the separate schema Job.
+# next start does not depend on the absent upstream standalone output/public folder.
+CMD ["node", "node_modules/next/dist/bin/next", "start", "packages/web", "-H", "0.0.0.0", "-p", "3000"]

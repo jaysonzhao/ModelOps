@@ -1,0 +1,20 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata: {name: modelguard-oauth}
+parameters:
+  - {name: OAUTH_CLIENT_ID, required: true}
+  - {name: OAUTH_CLIENT_SECRET, required: true}
+  - {name: ROUTE_HOST, required: true}
+objects:
+  - apiVersion: oauth.openshift.io/v1
+    kind: OAuthClient
+    metadata:
+      name: '${OAUTH_CLIENT_ID}'
+      labels: {app.kubernetes.io/name: modelguard}
+    secret: '${OAUTH_CLIENT_SECRET}'
+    redirectURIs:
+      - 'https://${ROUTE_HOST}/api/auth/callback/openshift'
+    grantMethod: prompt
+    accessTokenMaxAgeSeconds: 3600
+    scopeRestrictions:
+      - literals: ['user:info']

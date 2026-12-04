@@ -1,0 +1,72 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata: {name: modelguard-web}
+parameters:
+  - {name: IMAGE_REF, required: true}
+objects:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: modelguard
+      labels: {app.kubernetes.io/name: modelguard}
+    spec:
+      replicas: 1
+      revisionHistoryLimit: 3
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: modelguard
+          app.kubernetes.io/component: web
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: modelguard
+            app.kubernetes.io/component: web
+        spec:
+          serviceAccountName: modelguard
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: web
+              image: '${IMAGE_REF}'
+              imagePullPolicy: IfNotPresent
+              ports: [{name: http, containerPort: 3000}]
+              envFrom:
+                - configMapRef: {name: modelguard-config}
+                - secretRef: {name: modelguard-auth}
+              env:
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef: {name: modelguard-database, key: DATABASE_URL}
+                - {name: NODE_EXTRA_CA_CERTS, value: /etc/modelguard-trust/ca-bundle.crt}
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: '1', memory: 1Gi}
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              startupProbe:
+                httpGet: {path: /api/healthz, port: http}
+                periodSeconds: 5
+                failureThreshold: 60
+              livenessProbe:
+                httpGet: {path: /api/healthz, port: http}
+                periodSeconds: 20
+                timeoutSeconds: 3
+              readinessProbe:
+                httpGet: {path: /api/readyz, port: http}
+                periodSeconds: 10
+                timeoutSeconds: 5
+              volumeMounts:
+                - {name: tmp, mountPath: /tmp}
+                - {name: next-cache, mountPath: /app/packages/web/.next/cache}
+                - {name: trust, mountPath: /etc/modelguard-trust, readOnly: true}
+          volumes:
+            - name: tmp
+              emptyDir: {sizeLimit: 256Mi}
+            - name: next-cache
+              emptyDir: {sizeLimit: 256Mi}
+            - name: trust
+              configMap: {name: modelguard-trust}

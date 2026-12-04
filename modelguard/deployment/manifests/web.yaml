@@ -1,0 +1,163 @@
+{
+    "kind": "List",
+    "apiVersion": "v1",
+    "metadata": {},
+    "items": [
+        {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "labels": {
+                    "app.kubernetes.io/name": "modelguard"
+                },
+                "name": "modelguard"
+            },
+            "spec": {
+                "replicas": 1,
+                "revisionHistoryLimit": 3,
+                "selector": {
+                    "matchLabels": {
+                        "app.kubernetes.io/component": "web",
+                        "app.kubernetes.io/name": "modelguard"
+                    }
+                },
+                "template": {
+                    "metadata": {
+                        "labels": {
+                            "app.kubernetes.io/component": "web",
+                            "app.kubernetes.io/name": "modelguard"
+                        }
+                    },
+                    "spec": {
+                        "automountServiceAccountToken": false,
+                        "containers": [
+                            {
+                                "env": [
+                                    {
+                                        "name": "DATABASE_URL",
+                                        "valueFrom": {
+                                            "secretKeyRef": {
+                                                "key": "DATABASE_URL",
+                                                "name": "modelguard-database"
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "name": "NODE_EXTRA_CA_CERTS",
+                                        "value": "/etc/modelguard-trust/ca-bundle.crt"
+                                    }
+                                ],
+                                "envFrom": [
+                                    {
+                                        "configMapRef": {
+                                            "name": "modelguard-config"
+                                        }
+                                    },
+                                    {
+                                        "secretRef": {
+                                            "name": "modelguard-auth"
+                                        }
+                                    }
+                                ],
+                                "image": "image-registry.openshift-image-registry.svc:5000/modellic/modelguard@sha256:02375c14bf42f749685923fa7dbb7ad625c5f8f1b7f01f53bc697746b857fb74",
+                                "imagePullPolicy": "IfNotPresent",
+                                "livenessProbe": {
+                                    "httpGet": {
+                                        "path": "/api/healthz",
+                                        "port": "http"
+                                    },
+                                    "periodSeconds": 20,
+                                    "timeoutSeconds": 3
+                                },
+                                "name": "web",
+                                "ports": [
+                                    {
+                                        "containerPort": 3000,
+                                        "name": "http"
+                                    }
+                                ],
+                                "readinessProbe": {
+                                    "httpGet": {
+                                        "path": "/api/readyz",
+                                        "port": "http"
+                                    },
+                                    "periodSeconds": 10,
+                                    "timeoutSeconds": 5
+                                },
+                                "resources": {
+                                    "limits": {
+                                        "cpu": "1",
+                                        "memory": "1Gi"
+                                    },
+                                    "requests": {
+                                        "cpu": "100m",
+                                        "memory": "256Mi"
+                                    }
+                                },
+                                "securityContext": {
+                                    "allowPrivilegeEscalation": false,
+                                    "capabilities": {
+                                        "drop": [
+                                            "ALL"
+                                        ]
+                                    },
+                                    "readOnlyRootFilesystem": true
+                                },
+                                "startupProbe": {
+                                    "failureThreshold": 60,
+                                    "httpGet": {
+                                        "path": "/api/healthz",
+                                        "port": "http"
+                                    },
+                                    "periodSeconds": 5
+                                },
+                                "volumeMounts": [
+                                    {
+                                        "mountPath": "/tmp",
+                                        "name": "tmp"
+                                    },
+                                    {
+                                        "mountPath": "/app/packages/web/.next/cache",
+                                        "name": "next-cache"
+                                    },
+                                    {
+                                        "mountPath": "/etc/modelguard-trust",
+                                        "name": "trust",
+                                        "readOnly": true
+                                    }
+                                ]
+                            }
+                        ],
+                        "securityContext": {
+                            "runAsNonRoot": true,
+                            "seccompProfile": {
+                                "type": "RuntimeDefault"
+                            }
+                        },
+                        "serviceAccountName": "modelguard",
+                        "volumes": [
+                            {
+                                "emptyDir": {
+                                    "sizeLimit": "256Mi"
+                                },
+                                "name": "tmp"
+                            },
+                            {
+                                "emptyDir": {
+                                    "sizeLimit": "256Mi"
+                                },
+                                "name": "next-cache"
+                            },
+                            {
+                                "configMap": {
+                                    "name": "modelguard-trust"
+                                },
+                                "name": "trust"
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    ]
+}

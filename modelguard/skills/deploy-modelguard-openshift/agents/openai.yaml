@@ -1,0 +1,15 @@
+interface:
+  display_name: Deploy ModelGuard on OpenShift
+  short_description: OpenShift sign-in, Route, Service, and API tokens
+  default_prompt: Use $deploy-modelguard-openshift to deploy ModelGuard on OpenShift
+    4.22.22 with OpenShift sign-in, a Service, an HTTPS Route, and an API token for
+    my user.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

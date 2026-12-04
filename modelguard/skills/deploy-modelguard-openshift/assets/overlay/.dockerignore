@@ -1,0 +1,14 @@
+.git
+**/node_modules
+**/.next
+**/dist
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.crt
+**/*.dump
+**/*secret*
+**/scan*.json
+openshift-work

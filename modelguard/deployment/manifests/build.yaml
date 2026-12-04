@@ -1,0 +1,70 @@
+{
+    "kind": "List",
+    "apiVersion": "v1",
+    "metadata": {},
+    "items": [
+        {
+            "apiVersion": "image.openshift.io/v1",
+            "kind": "ImageStream",
+            "metadata": {
+                "labels": {
+                    "app.kubernetes.io/name": "modelguard"
+                },
+                "name": "modelguard"
+            }
+        },
+        {
+            "apiVersion": "build.openshift.io/v1",
+            "kind": "BuildConfig",
+            "metadata": {
+                "labels": {
+                    "app.kubernetes.io/name": "modelguard"
+                },
+                "name": "modelguard"
+            },
+            "spec": {
+                "completionDeadlineSeconds": 1800,
+                "failedBuildsHistoryLimit": 2,
+                "output": {
+                    "to": {
+                        "kind": "ImageStreamTag",
+                        "name": "modelguard:b11b29e33055-20261204075119"
+                    }
+                },
+                "resources": {
+                    "limits": {
+                        "cpu": "2",
+                        "memory": "4Gi"
+                    },
+                    "requests": {
+                        "cpu": "500m",
+                        "memory": "1Gi"
+                    }
+                },
+                "runPolicy": "Serial",
+                "source": {
+                    "binary": {},
+                    "type": "Binary"
+                },
+                "strategy": {
+                    "dockerStrategy": {
+                        "buildArgs": [
+                            {
+                                "name": "NODE_IMAGE",
+                                "value": "docker.io/library/node:22-bookworm-slim"
+                            },
+                            {
+                                "name": "SOURCE_REVISION",
+                                "value": "b11b29e33055c5b1755c3c0c5b1eae8b5287e04b"
+                            }
+                        ],
+                        "dockerfilePath": "Dockerfile.openshift"
+                    },
+                    "type": "Docker"
+                },
+                "successfulBuildsHistoryLimit": 2,
+                "triggers": []
+            }
+        }
+    ]
+}

@@ -1,0 +1,109 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata: {name: modelguard-postgresql}
+parameters:
+  - name: POSTGRES_IMAGE
+    value: registry.redhat.io/rhel9/postgresql-16:latest
+  - name: STORAGE_SIZE
+    value: 10Gi
+objects:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: modelguard-postgresql
+      labels: {app.kubernetes.io/name: modelguard}
+    spec:
+      accessModes: [ReadWriteOnce]
+      storageClassName: gp3-csi
+      resources:
+        requests: {storage: '${STORAGE_SIZE}'}
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: modelguard-postgresql
+      labels: {app.kubernetes.io/name: modelguard}
+    spec:
+      type: ClusterIP
+      selector:
+        app.kubernetes.io/name: modelguard
+        app.kubernetes.io/component: database
+      ports:
+        - {name: postgresql, port: 5432, targetPort: postgresql}
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: modelguard-postgresql
+      labels: {app.kubernetes.io/name: modelguard}
+    spec:
+      replicas: 1
+      strategy: {type: Recreate}
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: modelguard
+          app.kubernetes.io/component: database
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: modelguard
+            app.kubernetes.io/component: database
+        spec:
+          serviceAccountName: modelguard
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: postgresql
+              image: '${POSTGRES_IMAGE}'
+              imagePullPolicy: IfNotPresent
+              ports: [{name: postgresql, containerPort: 5432}]
+              env:
+                - {name: POSTGRESQL_USER, value: modelguard}
+                - {name: POSTGRESQL_DATABASE, value: modelguard}
+                - name: POSTGRESQL_PASSWORD
+                  valueFrom:
+                    secretKeyRef: {name: modelguard-database, key: POSTGRESQL_PASSWORD}
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: '1', memory: 1Gi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              startupProbe:
+                exec: {command: [pg_isready, '-h', '127.0.0.1', '-p', '5432']}
+                periodSeconds: 5
+                failureThreshold: 60
+              readinessProbe:
+                exec: {command: [pg_isready, '-h', '127.0.0.1', '-p', '5432']}
+                periodSeconds: 10
+                timeoutSeconds: 3
+              livenessProbe:
+                exec: {command: [pg_isready, '-h', '127.0.0.1', '-p', '5432']}
+                periodSeconds: 30
+                timeoutSeconds: 3
+                failureThreshold: 3
+              volumeMounts:
+                - {name: data, mountPath: /var/lib/pgsql/data}
+          volumes:
+            - name: data
+              persistentVolumeClaim: {claimName: modelguard-postgresql}
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: modelguard-database
+      labels: {app.kubernetes.io/name: modelguard}
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: modelguard
+          app.kubernetes.io/component: database
+      policyTypes: [Ingress]
+      ingress:
+        - from:
+            - podSelector:
+                matchLabels: {app.kubernetes.io/name: modelguard}
+                matchExpressions:
+                  - key: app.kubernetes.io/component
+                    operator: In
+                    values: [web, schema]
+          ports: [{protocol: TCP, port: 5432}]

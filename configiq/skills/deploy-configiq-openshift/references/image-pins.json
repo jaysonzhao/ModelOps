@@ -1,0 +1,50 @@
+{
+  "reviewed_date": "2026-12-04",
+  "configiq_commit": "f700db1901e22aa680c8d45feb9d5aff5d288662",
+  "build_run": "https://github.com/redhat-performance/configiq/actions/runs/47246265803",
+  "images": [
+    {
+      "name": "ghcr.io/redhat-performance/configiq",
+      "tag": "sha-f700db1901e2",
+      "digest": "sha256:7aaa3ab949385e8b337f03cca9c2835e7b19b7d51b9b0a52925cb54314d065a1",
+      "platform_digest": "sha256:bd37a54934c5d8f18f1890e1ff6a4af069ed669cadf0d4aa8b3a94f252c9d67f",
+      "platform": "linux/amd64",
+      "revision": "f700db1901e22aa680c8d45feb9d5aff5d288662",
+      "compressed_bytes": 100484218
+    },
+    {
+      "name": "ghcr.io/redhat-performance/aisimulators",
+      "tag": "sha-f700db1901e2",
+      "digest": "sha256:8211d27362d7083317592214da79f04ac6153f564ec6b09cfa6efba1ed0de36a",
+      "platform_digest": "sha256:8ce5dc88e50705833de0af333f8f9118196d1fc2235f5cd5a5c5e8ff471a5e42",
+      "platform": "linux/amd64",
+      "revision": "f700db1901e22aa680c8d45feb9d5aff5d288662",
+      "compressed_bytes": 1408857544
+    },
+    {
+      "name": "ghcr.io/redhat-performance/aicostings",
+      "tag": "sha-f700db1901e2",
+      "digest": "sha256:94feb649c89dc2f583a92eaaae21ee0f5d8667aa991ddb7ae5f2fb3abac1cf26",
+      "platform_digest": "sha256:0a3c88b94f5880b04862420be17abdbc97688de22c906a6bdbce0529569b308e",
+      "platform": "linux/amd64",
+      "revision": "f700db1901e22aa680c8d45feb9d5aff5d288662",
+      "compressed_bytes": 1300464647
+    },
+    {
+      "name": "ghcr.io/redhat-performance/configiq-mcp",
+      "tag": "sha-f700db1901e2",
+      "digest": "sha256:2beb5d56f31e684cdd57a41995c6a3c73f8db4a96588ff65c59e6bd9dab2487a",
+      "platform_digest": "sha256:ce436945343ee2ea23167c7ac18c5a184f6b26b2e74ec2f63cb7cc31dea10a3a",
+      "platform": "linux/amd64",
+      "revision": "f700db1901e22aa680c8d45feb9d5aff5d288662",
+      "compressed_bytes": 109720386
+    }
+  ],
+  "valkey": {
+    "image": "docker.io/valkey/valkey",
+    "tag": "8-alpine",
+    "digest": "sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc",
+    "os": "linux",
+    "architecture": "amd64"
+  }
+}

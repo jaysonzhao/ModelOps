@@ -1,0 +1,120 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: configiq-mcp
+  labels:
+    app.kubernetes.io/part-of: configiq
+    app.kubernetes.io/managed-by: configiq-skill
+    app.kubernetes.io/name: configiq-mcp
+parameters:
+- name: MCP_IMAGE
+  value: ghcr.io/redhat-performance/configiq-mcp@sha256:2beb5d56f31e684cdd57a41995c6a3c73f8db4a96588ff65c59e6bd9dab2487a
+  required: true
+objects:
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: configiq-mcp
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-mcp
+  spec:
+    type: ClusterIP
+    selector:
+      app.kubernetes.io/name: configiq-mcp
+      app.kubernetes.io/part-of: configiq
+    ports:
+    - name: http
+      port: 8090
+      targetPort: http
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: configiq-mcp
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-mcp
+  spec:
+    replicas: 1
+    revisionHistoryLimit: 3
+    progressDeadlineSeconds: 1200
+    strategy:
+      type: Recreate
+    selector:
+      matchLabels:
+        app.kubernetes.io/name: configiq-mcp
+        app.kubernetes.io/part-of: configiq
+    template:
+      metadata:
+        labels:
+          app.kubernetes.io/part-of: configiq
+          app.kubernetes.io/managed-by: configiq-skill
+          app.kubernetes.io/name: configiq-mcp
+      spec:
+        serviceAccountName: configiq
+        automountServiceAccountToken: false
+        nodeSelector:
+          kubernetes.io/os: linux
+          kubernetes.io/arch: amd64
+        securityContext:
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        terminationGracePeriodSeconds: 120
+        containers:
+        - name: configiq-mcp
+          image: ${MCP_IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+          - name: http
+            containerPort: 8090
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: '1'
+              memory: 1Gi
+          volumeMounts:
+          - name: tmp
+            mountPath: /tmp
+          env:
+          - name: HOME
+            value: /tmp
+          - name: AISIMULATORS_GATEWAY_URL
+            value: http://aisimulators:7860
+          - name: AICOSTINGS_GATEWAY_URL
+            value: http://aicostings:8080
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+        volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi

@@ -1,0 +1,14 @@
+{
+  "model_path": "Qwen/Qwen3-32B",
+  "system": "h200_sxm",
+  "simulator": "aisim",
+  "backend": "vllm",
+  "isl": 128,
+  "osl": 32,
+  "objective": "min_gpus",
+  "sla_mode": "enforce",
+  "ttft": 10000,
+  "tpot": 1000,
+  "top_n": 1,
+  "target_concurrency": 1
+}

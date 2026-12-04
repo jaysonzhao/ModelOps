@@ -1,0 +1,23 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: configiq-gpu-advisor-ingress
+  namespace: modelsizing
+  labels:
+    app.kubernetes.io/part-of: configiq
+    app.kubernetes.io/managed-by: configiq-skill
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: configiq-web
+      app.kubernetes.io/part-of: configiq
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: vllm
+      ports:
+        - protocol: TCP
+          port: 3000

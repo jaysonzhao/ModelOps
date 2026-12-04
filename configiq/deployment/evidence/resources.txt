@@ -1,0 +1,22 @@
+NAME                              READY   UP-TO-DATE   AVAILABLE   AGE     CONTAINERS        IMAGES                                                                                                            SELECTOR
+deployment.apps/aicostings        1/1     1            1           8m9s    aicostings        ghcr.io/redhat-performance/aicostings@sha256:94feb649c89dc2f583a92eaaae21ee0f5d8667aa991ddb7ae5f2fb3abac1cf26     app.kubernetes.io/name=aicostings,app.kubernetes.io/part-of=configiq
+deployment.apps/aisimulators      1/1     1            1           8m11s   aisimulators      ghcr.io/redhat-performance/aisimulators@sha256:8211d27362d7083317592214da79f04ac6153f564ec6b09cfa6efba1ed0de36a   app.kubernetes.io/name=aisimulators,app.kubernetes.io/part-of=configiq
+deployment.apps/configiq-valkey   1/1     1            1           8m13s   configiq-valkey   docker.io/valkey/valkey@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc                   app.kubernetes.io/name=configiq-valkey,app.kubernetes.io/part-of=configiq
+deployment.apps/configiq-web      1/1     1            1           8m7s    configiq-web      ghcr.io/redhat-performance/configiq@sha256:7aaa3ab949385e8b337f03cca9c2835e7b19b7d51b9b0a52925cb54314d065a1       app.kubernetes.io/name=configiq-web,app.kubernetes.io/part-of=configiq
+
+NAME                      TYPE        CLUSTER-IP       EXTERNAL-IP   PORT(S)    AGE     SELECTOR
+service/aicostings        ClusterIP   172.30.127.212   <none>        8080/TCP   8m11s   app.kubernetes.io/name=aicostings,app.kubernetes.io/part-of=configiq
+service/aisimulators      ClusterIP   172.30.63.110    <none>        7860/TCP   8m13s   app.kubernetes.io/name=aisimulators,app.kubernetes.io/part-of=configiq
+service/configiq-valkey   ClusterIP   172.30.237.229   <none>        6379/TCP   8m15s   app.kubernetes.io/name=configiq-valkey,app.kubernetes.io/part-of=configiq
+service/configiq-web      ClusterIP   172.30.100.214   <none>        3000/TCP   8m9s    app.kubernetes.io/name=configiq-web,app.kubernetes.io/part-of=configiq
+
+NAME                                    STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE     VOLUMEMODE
+persistentvolumeclaim/configiq-valkey   Bound    pvc-481b6a96-196e-4fb4-88ee-e988039ffcc1   5Gi        RWO            gp3-csi        <unset>                 8m20s   Filesystem
+
+NAME                                                           POD-SELECTOR                                                                AGE
+networkpolicy.networking.k8s.io/configiq-costings-to-valkey    app.kubernetes.io/name=configiq-valkey,app.kubernetes.io/part-of=configiq   8m17s
+networkpolicy.networking.k8s.io/configiq-deny-ingress          app.kubernetes.io/part-of=configiq                                          8m20s
+networkpolicy.networking.k8s.io/configiq-gpu-advisor-ingress   app.kubernetes.io/name=configiq-web,app.kubernetes.io/part-of=configiq      8m8s
+networkpolicy.networking.k8s.io/configiq-router-to-web         app.kubernetes.io/name=configiq-web,app.kubernetes.io/part-of=configiq      8m19s
+networkpolicy.networking.k8s.io/configiq-to-aicostings         app.kubernetes.io/name=aicostings,app.kubernetes.io/part-of=configiq        8m17s
+networkpolicy.networking.k8s.io/configiq-to-aisimulators       app.kubernetes.io/name=aisimulators,app.kubernetes.io/part-of=configiq      8m18s

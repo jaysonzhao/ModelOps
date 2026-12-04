@@ -1,0 +1,11 @@
+{
+  "model_path": "Qwen/Qwen3-32B",
+  "system": "h200_sxm",
+  "simulator": "aisim",
+  "backend": "vllm",
+  "mode": "agg",
+  "isl": 128,
+  "osl": 32,
+  "tp_size": 1,
+  "batch_size": 1
+}

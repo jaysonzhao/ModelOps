@@ -28,3 +28,5 @@ For a benchmark report, enable the option in the intake form and choose one benc
 ## Implementation skills
 
 The repository includes implementation guides for ModelCar publication, the promotion pipeline, Garak benchmark reporting, and historical OWASP assessments. [ModelOps skills](skills/README.md)
+
+The separate [ConfigIQ deployment and skill bundle](configiq/README.md) keeps the CPU-based sizing service, its deployment artifacts, and GPU-advisor integration notes outside the intake/promotion pipeline sources.

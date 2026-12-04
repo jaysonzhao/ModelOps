@@ -1,0 +1,664 @@
+# OpenShift 4.22.22 core deployment; render with oc process --local.
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: configiq-core
+  labels:
+    app.kubernetes.io/part-of: configiq
+    app.kubernetes.io/managed-by: configiq-skill
+    app.kubernetes.io/name: configiq-core
+parameters:
+- name: STORAGE_CLASS
+  description: Existing dynamic StorageClass supporting ReadWriteOnce volumes.
+  required: true
+- name: VALKEY_STORAGE
+  value: 5Gi
+  required: true
+- name: AWS_PRICING_REGIONS
+  value: us-east-1,us-west-2
+  required: true
+- name: WEB_IMAGE
+  value: ghcr.io/redhat-performance/configiq@sha256:7aaa3ab949385e8b337f03cca9c2835e7b19b7d51b9b0a52925cb54314d065a1
+  required: true
+- name: SIM_IMAGE
+  value: ghcr.io/redhat-performance/aisimulators@sha256:8211d27362d7083317592214da79f04ac6153f564ec6b09cfa6efba1ed0de36a
+  required: true
+- name: COST_IMAGE
+  value: ghcr.io/redhat-performance/aicostings@sha256:94feb649c89dc2f583a92eaaae21ee0f5d8667aa991ddb7ae5f2fb3abac1cf26
+  required: true
+- name: VALKEY_IMAGE
+  value: docker.io/valkey/valkey@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
+  required: true
+objects:
+- apiVersion: v1
+  kind: ServiceAccount
+  metadata:
+    name: configiq
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq
+  automountServiceAccountToken: false
+- apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: configiq-web
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-web
+  data:
+    HOSTNAME: 0.0.0.0
+    PORT: '3000'
+    NODE_ENV: production
+    HOME: /tmp
+    AISIMULATORS_GATEWAY_URL: http://aisimulators:7860
+    AISIMULATORS_TIMEOUT_SECONDS: '90'
+    AICOSTINGS_GATEWAY_URL: http://aicostings:8080
+    AICOSTINGS_TIMEOUT_SECONDS: '30'
+    ASSISTANT_ENABLED: 'false'
+    NEXT_TELEMETRY_DISABLED: '1'
+- apiVersion: v1
+  kind: PersistentVolumeClaim
+  metadata:
+    name: configiq-valkey
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-valkey
+  spec:
+    accessModes:
+    - ReadWriteOnce
+    storageClassName: ${STORAGE_CLASS}
+    resources:
+      requests:
+        storage: ${VALKEY_STORAGE}
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: configiq-deny-ingress
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-deny-ingress
+  spec:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/part-of: configiq
+    policyTypes:
+    - Ingress
+    ingress: []
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: configiq-router-to-web
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-router-to-web
+  spec:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: configiq-web
+        app.kubernetes.io/part-of: configiq
+    policyTypes:
+    - Ingress
+    ingress:
+    - from:
+      - namespaceSelector:
+          matchLabels:
+            network.openshift.io/policy-group: ingress
+      ports:
+      - protocol: TCP
+        port: 3000
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: configiq-to-aisimulators
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-to-aisimulators
+  spec:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: aisimulators
+        app.kubernetes.io/part-of: configiq
+    policyTypes:
+    - Ingress
+    ingress:
+    - from:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: configiq-web
+            app.kubernetes.io/part-of: configiq
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: configiq-mcp
+            app.kubernetes.io/part-of: configiq
+      ports:
+      - protocol: TCP
+        port: 7860
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: configiq-to-aicostings
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-to-aicostings
+  spec:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: aicostings
+        app.kubernetes.io/part-of: configiq
+    policyTypes:
+    - Ingress
+    ingress:
+    - from:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: configiq-web
+            app.kubernetes.io/part-of: configiq
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: configiq-mcp
+            app.kubernetes.io/part-of: configiq
+      ports:
+      - protocol: TCP
+        port: 8080
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: configiq-costings-to-valkey
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-costings-to-valkey
+  spec:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: configiq-valkey
+        app.kubernetes.io/part-of: configiq
+    policyTypes:
+    - Ingress
+    ingress:
+    - from:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: aicostings
+            app.kubernetes.io/part-of: configiq
+      ports:
+      - protocol: TCP
+        port: 6379
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: configiq-valkey
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-valkey
+  spec:
+    type: ClusterIP
+    selector:
+      app.kubernetes.io/name: configiq-valkey
+      app.kubernetes.io/part-of: configiq
+    ports:
+    - name: valkey
+      port: 6379
+      targetPort: valkey
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: configiq-valkey
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-valkey
+  spec:
+    replicas: 1
+    revisionHistoryLimit: 3
+    progressDeadlineSeconds: 1200
+    strategy:
+      type: Recreate
+    selector:
+      matchLabels:
+        app.kubernetes.io/name: configiq-valkey
+        app.kubernetes.io/part-of: configiq
+    template:
+      metadata:
+        labels:
+          app.kubernetes.io/part-of: configiq
+          app.kubernetes.io/managed-by: configiq-skill
+          app.kubernetes.io/name: configiq-valkey
+      spec:
+        serviceAccountName: configiq
+        automountServiceAccountToken: false
+        nodeSelector:
+          kubernetes.io/os: linux
+          kubernetes.io/arch: amd64
+        securityContext:
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        terminationGracePeriodSeconds: 120
+        containers:
+        - name: configiq-valkey
+          image: ${VALKEY_IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+          - name: valkey
+            containerPort: 6379
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          volumeMounts:
+          - name: tmp
+            mountPath: /tmp
+          - name: data
+            mountPath: /data
+          command:
+          - valkey-server
+          args:
+          - --bind
+          - 0.0.0.0
+          - --protected-mode
+          - 'no'
+          - --dir
+          - /data
+          - --appendonly
+          - 'yes'
+          - --appendfsync
+          - everysec
+          - --maxmemory
+          - 512mb
+          - --maxmemory-policy
+          - noeviction
+          startupProbe:
+            exec:
+              command:
+              - sh
+              - -ec
+              - test "$(valkey-cli ping)" = PONG
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command:
+              - sh
+              - -ec
+              - test "$(valkey-cli ping)" = PONG
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+              - sh
+              - -ec
+              - test "$(valkey-cli ping)" = PONG
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+        volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: data
+          persistentVolumeClaim:
+            claimName: configiq-valkey
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: aisimulators
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: aisimulators
+  spec:
+    type: ClusterIP
+    selector:
+      app.kubernetes.io/name: aisimulators
+      app.kubernetes.io/part-of: configiq
+    ports:
+    - name: http
+      port: 7860
+      targetPort: http
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: aisimulators
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: aisimulators
+  spec:
+    replicas: 1
+    revisionHistoryLimit: 3
+    progressDeadlineSeconds: 1200
+    strategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxSurge: 1
+        maxUnavailable: 0
+    selector:
+      matchLabels:
+        app.kubernetes.io/name: aisimulators
+        app.kubernetes.io/part-of: configiq
+    template:
+      metadata:
+        labels:
+          app.kubernetes.io/part-of: configiq
+          app.kubernetes.io/managed-by: configiq-skill
+          app.kubernetes.io/name: aisimulators
+      spec:
+        serviceAccountName: configiq
+        automountServiceAccountToken: false
+        nodeSelector:
+          kubernetes.io/os: linux
+          kubernetes.io/arch: amd64
+        securityContext:
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        terminationGracePeriodSeconds: 120
+        containers:
+        - name: aisimulators
+          image: ${SIM_IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+          - name: http
+            containerPort: 7860
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+          resources:
+            requests:
+              cpu: '1'
+              memory: 4Gi
+            limits:
+              cpu: '4'
+              memory: 8Gi
+          volumeMounts:
+          - name: tmp
+            mountPath: /tmp
+          env:
+          - name: HOME
+            value: /tmp
+          - name: HF_HOME
+            value: /tmp/huggingface
+          - name: PYTHONUNBUFFERED
+            value: '1'
+          - name: PYTHONDONTWRITEBYTECODE
+            value: '1'
+          command:
+          - uvicorn
+          args:
+          - api_service.app:app
+          - --host
+          - 0.0.0.0
+          - --port
+          - '7860'
+          - --workers
+          - '1'
+          startupProbe:
+            httpGet:
+              path: /systems
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /systems
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+        volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: aicostings
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: aicostings
+  spec:
+    type: ClusterIP
+    selector:
+      app.kubernetes.io/name: aicostings
+      app.kubernetes.io/part-of: configiq
+    ports:
+    - name: http
+      port: 8080
+      targetPort: http
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: aicostings
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: aicostings
+  spec:
+    replicas: 1
+    revisionHistoryLimit: 3
+    progressDeadlineSeconds: 1200
+    strategy:
+      type: Recreate
+    selector:
+      matchLabels:
+        app.kubernetes.io/name: aicostings
+        app.kubernetes.io/part-of: configiq
+    template:
+      metadata:
+        labels:
+          app.kubernetes.io/part-of: configiq
+          app.kubernetes.io/managed-by: configiq-skill
+          app.kubernetes.io/name: aicostings
+      spec:
+        serviceAccountName: configiq
+        automountServiceAccountToken: false
+        nodeSelector:
+          kubernetes.io/os: linux
+          kubernetes.io/arch: amd64
+        securityContext:
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        terminationGracePeriodSeconds: 120
+        containers:
+        - name: aicostings
+          image: ${COST_IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+          - name: http
+            containerPort: 8080
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              cpu: '2'
+              memory: 4Gi
+          volumeMounts:
+          - name: tmp
+            mountPath: /tmp
+          env:
+          - name: HOME
+            value: /tmp
+          - name: HF_HOME
+            value: /tmp/huggingface
+          - name: VALKEY_URL
+            value: valkey://configiq-valkey:6379/0
+          - name: AWS_PRICING_REGIONS
+            value: ${AWS_PRICING_REGIONS}
+          - name: PYTHONUNBUFFERED
+            value: '1'
+          - name: PYTHONDONTWRITEBYTECODE
+            value: '1'
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+        volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: configiq-web
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-web
+  spec:
+    type: ClusterIP
+    selector:
+      app.kubernetes.io/name: configiq-web
+      app.kubernetes.io/part-of: configiq
+    ports:
+    - name: http
+      port: 3000
+      targetPort: http
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: configiq-web
+    labels:
+      app.kubernetes.io/part-of: configiq
+      app.kubernetes.io/managed-by: configiq-skill
+      app.kubernetes.io/name: configiq-web
+  spec:
+    replicas: 1
+    revisionHistoryLimit: 3
+    progressDeadlineSeconds: 1200
+    strategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxSurge: 1
+        maxUnavailable: 0
+    selector:
+      matchLabels:
+        app.kubernetes.io/name: configiq-web
+        app.kubernetes.io/part-of: configiq
+    template:
+      metadata:
+        labels:
+          app.kubernetes.io/part-of: configiq
+          app.kubernetes.io/managed-by: configiq-skill
+          app.kubernetes.io/name: configiq-web
+      spec:
+        serviceAccountName: configiq
+        automountServiceAccountToken: false
+        nodeSelector:
+          kubernetes.io/os: linux
+          kubernetes.io/arch: amd64
+        securityContext:
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        terminationGracePeriodSeconds: 120
+        containers:
+        - name: configiq-web
+          image: ${WEB_IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+          - name: http
+            containerPort: 3000
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: '1'
+              memory: 1Gi
+          volumeMounts:
+          - name: tmp
+            mountPath: /tmp
+          envFrom:
+          - configMapRef:
+              name: configiq-web
+          startupProbe:
+            httpGet:
+              path: /api/version
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /api/version
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          readinessProbe:
+            exec:
+              command:
+              - node
+              - -e
+              - fetch('http://127.0.0.1:3000/api/health',{signal:AbortSignal.timeout(6500)}).then(async
+                r=>{const b=await r.json();if(!r.ok||b.status!=='healthy')process.exit(1)}).catch(()=>process.exit(1))
+            periodSeconds: 30
+            timeoutSeconds: 8
+            failureThreshold: 3
+        volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi

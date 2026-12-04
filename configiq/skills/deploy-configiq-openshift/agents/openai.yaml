@@ -1,0 +1,14 @@
+interface:
+  display_name: Deploy ConfigIQ on OpenShift
+  short_description: Deploy ConfigIQ on OpenShift 4.22.22
+  default_prompt: Use $deploy-configiq-openshift to deploy ConfigIQ on OpenShift 4.22.22
+    and verify the simulator and pricing APIs.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

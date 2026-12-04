@@ -1,0 +1,39 @@
+LAST SEEN   TYPE      REASON                   OBJECT                                  MESSAGE
+8m23s       Normal    WaitForFirstConsumer     persistentvolumeclaim/configiq-valkey   waiting for first consumer to be created before binding
+8m17s       Normal    Provisioning             persistentvolumeclaim/configiq-valkey   External provisioner is provisioning volume for claim "modelsizing/configiq-valkey"
+8m17s       Normal    ExternalProvisioning     persistentvolumeclaim/configiq-valkey   Waiting for a volume to be created either by the external provisioner 'ebs.csi.aws.com' or manually by the system administrator. If volume creation is delayed, please verify that the provisioner is running and correctly registered.
+8m17s       Normal    ScalingReplicaSet        deployment/configiq-valkey              Scaled up replica set configiq-valkey-5b7954cbdd from 0 to 1
+8m17s       Normal    SuccessfulCreate         replicaset/configiq-valkey-5b7954cbdd   Created pod: configiq-valkey-5b7954cbdd-c6bwx
+8m15s       Normal    Scheduled                pod/aisimulators-7d87454b7f-v64js       Successfully assigned modelsizing/aisimulators-7d87454b7f-v64js to ip-10-0-83-32.us-east-2.compute.internal
+8m15s       Normal    ScalingReplicaSet        deployment/aisimulators                 Scaled up replica set aisimulators-7d87454b7f from 0 to 1
+8m15s       Normal    SuccessfulCreate         replicaset/aisimulators-7d87454b7f      Created pod: aisimulators-7d87454b7f-v64js
+8m14s       Normal    AddedInterface           pod/aisimulators-7d87454b7f-v64js       Add eth0 [10.128.2.81/23] from ovn-kubernetes
+8m14s       Normal    Pulling                  pod/aisimulators-7d87454b7f-v64js       Pulling image "ghcr.io/redhat-performance/aisimulators@sha256:8211d27362d7083317592214da79f04ac6153f564ec6b09cfa6efba1ed0de36a"
+8m14s       Normal    Scheduled                pod/configiq-valkey-5b7954cbdd-c6bwx    Successfully assigned modelsizing/configiq-valkey-5b7954cbdd-c6bwx to ip-10-0-44-166.us-east-2.compute.internal
+8m14s       Normal    ProvisioningSucceeded    persistentvolumeclaim/configiq-valkey   Successfully provisioned volume pvc-481b6a96-196e-4fb4-88ee-e988039ffcc1
+8m13s       Normal    Scheduled                pod/aicostings-5b4bbd4798-m529q         Successfully assigned modelsizing/aicostings-5b4bbd4798-m529q to ip-10-0-44-166.us-east-2.compute.internal
+8m13s       Normal    ScalingReplicaSet        deployment/aicostings                   Scaled up replica set aicostings-5b4bbd4798 from 0 to 1
+8m13s       Normal    SuccessfulCreate         replicaset/aicostings-5b4bbd4798        Created pod: aicostings-5b4bbd4798-m529q
+8m12s       Normal    Pulling                  pod/aicostings-5b4bbd4798-m529q         Pulling image "ghcr.io/redhat-performance/aicostings@sha256:94feb649c89dc2f583a92eaaae21ee0f5d8667aa991ddb7ae5f2fb3abac1cf26"
+8m12s       Normal    AddedInterface           pod/aicostings-5b4bbd4798-m529q         Add eth0 [10.130.1.214/23] from ovn-kubernetes
+8m11s       Normal    ScalingReplicaSet        deployment/configiq-web                 Scaled up replica set configiq-web-6b86f94f9f from 0 to 1
+8m11s       Normal    SuccessfulCreate         replicaset/configiq-web-6b86f94f9f      Created pod: configiq-web-6b86f94f9f-x688n
+8m11s       Normal    SuccessfulAttachVolume   pod/configiq-valkey-5b7954cbdd-c6bwx    AttachVolume.Attach succeeded for volume "pvc-481b6a96-196e-4fb4-88ee-e988039ffcc1"
+8m11s       Normal    Scheduled                pod/configiq-web-6b86f94f9f-x688n       Successfully assigned modelsizing/configiq-web-6b86f94f9f-x688n to ip-10-0-44-166.us-east-2.compute.internal
+8m10s       Normal    AddedInterface           pod/configiq-web-6b86f94f9f-x688n       Add eth0 [10.130.1.215/23] from ovn-kubernetes
+8m10s       Normal    Pulling                  pod/configiq-web-6b86f94f9f-x688n       Pulling image "ghcr.io/redhat-performance/configiq@sha256:7aaa3ab949385e8b337f03cca9c2835e7b19b7d51b9b0a52925cb54314d065a1"
+8m9s        Normal    Pulling                  pod/configiq-valkey-5b7954cbdd-c6bwx    Pulling image "docker.io/valkey/valkey@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc"
+8m9s        Normal    AddedInterface           pod/configiq-valkey-5b7954cbdd-c6bwx    Add eth0 [10.130.1.213/23] from ovn-kubernetes
+8m8s        Normal    Started                  pod/configiq-valkey-5b7954cbdd-c6bwx    Container started
+8m8s        Normal    Created                  pod/configiq-valkey-5b7954cbdd-c6bwx    Container created
+8m8s        Normal    Pulled                   pod/configiq-valkey-5b7954cbdd-c6bwx    Successfully pulled image "docker.io/valkey/valkey@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc" in 981ms (981ms including waiting). Image size: 42932231 bytes.
+8m6s        Normal    Started                  pod/configiq-web-6b86f94f9f-x688n       Container started
+8m6s        Normal    Pulled                   pod/configiq-web-6b86f94f9f-x688n       Successfully pulled image "ghcr.io/redhat-performance/configiq@sha256:7aaa3ab949385e8b337f03cca9c2835e7b19b7d51b9b0a52925cb54314d065a1" in 4.127s (4.127s including waiting). Image size: 313684962 bytes.
+8m6s        Normal    Created                  pod/configiq-web-6b86f94f9f-x688n       Container created
+7m55s       Normal    Pulled                   pod/aicostings-5b4bbd4798-m529q         Successfully pulled image "ghcr.io/redhat-performance/aicostings@sha256:94feb649c89dc2f583a92eaaae21ee0f5d8667aa991ddb7ae5f2fb3abac1cf26" in 16.928s (16.928s including waiting). Image size: 3210206518 bytes.
+7m55s       Normal    Created                  pod/aicostings-5b4bbd4798-m529q         Container created
+7m55s       Normal    Started                  pod/aicostings-5b4bbd4798-m529q         Container started
+7m31s       Normal    Started                  pod/aisimulators-7d87454b7f-v64js       Container started
+7m31s       Normal    Created                  pod/aisimulators-7d87454b7f-v64js       Container created
+7m31s       Normal    Pulled                   pod/aisimulators-7d87454b7f-v64js       Successfully pulled image "ghcr.io/redhat-performance/aisimulators@sha256:8211d27362d7083317592214da79f04ac6153f564ec6b09cfa6efba1ed0de36a" in 42.949s (42.949s including waiting). Image size: 3861643180 bytes.
+7m29s       Warning   Unhealthy                pod/configiq-web-6b86f94f9f-x688n       Readiness probe failed:

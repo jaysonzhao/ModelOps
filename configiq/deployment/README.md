@@ -6,9 +6,12 @@ Deployed from the bundled ConfigIQ OpenShift skill on 2026-12-04.
 
 - OpenShift `4.22.22`; project `modelsizing`
 - StorageClass `gp3-csi`; Valkey PVC `configiq-valkey` is Bound at 5 Gi, RWO
+- Admitted HTTPS Route: `https://configiq-modelsizing.apps.ocp.qmgmn.sandbox483.opentlc.com`
 - Internal web Service: `http://configiq-web.modelsizing.svc.cluster.local:3000`
 - Recommendation endpoint: `http://configiq-web.modelsizing.svc.cluster.local:3000/api/recommend`
-- No Route was created. ConfigIQ has no application login, and the requested consumer is inside the cluster. A temporary local UI/API tunnel is available with:
+- The Route uses edge TLS termination and redirects HTTP to HTTPS. `/api/health`, `/api/version`, `/api/catalog`, and `/api/recommend` are available through the Route. The UI returned HTTP 200 and `/api/health` returned `healthy` over HTTPS with certificate validation; HTTP redirects to HTTPS.
+- Routed API checks: `/api/catalog` returned HTTP 200; POST `/api/recommend` returned `completed` for the bundled Qwen/Qwen3-32B + H200 + vLLM simulation and recommended one simulated GPU.
+- ConfigIQ has no application login, so anyone who can reach the cluster router can access the UI and API. The `configiq-router-to-web` NetworkPolicy allows ingress from the OpenShift router namespace. A temporary local UI/API tunnel is also available with:
 
   ```bash
   oc -n modelsizing port-forward service/configiq-web 3000:3000
@@ -46,6 +49,7 @@ oc process --local \
   -p STORAGE_CLASS=gp3-csi -p VALKEY_STORAGE=5Gi -o yaml \
   | oc -n modelsizing apply -f -
 oc apply -f configiq/deployment/gpu-advisor-ingress.yaml
+oc -n modelsizing apply -f configiq/skills/deploy-configiq-openshift/assets/route.yaml
 ```
 
-The core rendered manifest used for this deployment is `core.rendered.yaml`. The optional Route template remains in the skill assets and was not applied.
+The core rendered manifest used for this deployment is `core.rendered.yaml`; the Route template is applied separately after the internal services are ready.

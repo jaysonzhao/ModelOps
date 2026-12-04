@@ -32,3 +32,8 @@ MODELREQUEST_PLURAL = "modelrequests"
 CAPACITYPLAN_PLURAL = "capacityplans"
 LIFECYCLEPROFILE_PLURAL = "modellifecycleprofiles"
 PLATFORMCONFIG_PLURAL = "platformconfigs"
+
+CONFIGIQ_RECOMMEND_URL = os.environ.get(
+    "CONFIGIQ_RECOMMEND_URL", "http://configiq-web.modelsizing.svc.cluster.local:3000/api/recommend"
+)
+CONFIGIQ_TIMEOUT_SECONDS = os.environ.get("CONFIGIQ_TIMEOUT_SECONDS", "95")

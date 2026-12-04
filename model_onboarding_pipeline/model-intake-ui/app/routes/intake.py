@@ -1,10 +1,11 @@
 import hashlib
+import json
 import logging
 import re
 import time
 from urllib.parse import urlsplit
 
-from flask import Blueprint, render_template, request, redirect, url_for
+from flask import Blueprint, current_app, render_template, request, redirect, url_for
 
 from app.config import (
     PIPELINE_NAMESPACE,
@@ -16,6 +17,7 @@ from app.config import (
 from app.kubernetes.model_requests import create_pipeline_run, resolve_evalhub_host
 from app.garak_profiles import GARAK_BENCHMARKS, normalize_profile_ids
 from app.assets import get_all_asset_types
+from app.services import configiq
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +215,27 @@ def intake_form():
         "intake/wizard.html", defaults=_base_form_defaults(), benchmarks=GARAK_BENCHMARKS,
         errors=[], error_fields=set(), start_step=0, active_page="intake",
     )
+
+
+@intake_bp.post("/llm-model/configiq/recommend")
+def configiq_recommend():
+    headers = {"Cache-Control": "no-store"}
+    try:
+        if not request.is_json:
+            raise configiq.RecommendationError("INVALID_REQUEST", "Send the recommendation as JSON.")
+        raw = request.stream.read(4097)
+        if len(raw) > 4096:
+            raise configiq.RecommendationError("INVALID_REQUEST", "The recommendation request is too large.")
+        try:
+            fields = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise configiq.RecommendationError("INVALID_REQUEST", "Send a valid JSON object.") from None
+        payload = configiq.build_request(fields)
+        result = configiq.recommend(current_app.config["CONFIGIQ_RECOMMEND_URL"],
+                                   current_app.config["CONFIGIQ_TIMEOUT_SECONDS"], payload)
+        return result, 200, headers
+    except configiq.RecommendationError as exc:
+        return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}, exc.status, headers
 
 
 @intake_bp.route("/submit", methods=["POST"])

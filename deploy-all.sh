@@ -388,6 +388,7 @@ phase_intake_ui() {
   log "Phase 6: Model Intake UI"
   ensure_ns "$PIPELINE_NS"
   local ui_dir="$ROOT/model_onboarding_pipeline/model-intake-ui"
+  local build output digest image="" existing
   # deployment.yaml uses 1 gunicorn worker and a 1Gi memory limit.
   # Overview/GPU Inventory list cluster pods; 256Mi + 2 workers OOMKills
   # the pod and the Route returns a blank/502 page on menu clicks.
@@ -399,16 +400,55 @@ phase_intake_ui() {
       oc new-build --binary --strategy=docker --name=model-intake-ui \
         -n "$PIPELINE_NS" --to=model-intake-ui:latest
     fi
-    oc start-build model-intake-ui -n "$PIPELINE_NS" --from-dir="$ui_dir" --follow
+    build="$(oc start-build model-intake-ui -n "$PIPELINE_NS" --from-dir="$ui_dir" --wait -o name)" || \
+      die "Build ${build:-model-intake-ui} did not complete successfully"
+    output="$(oc get "$build" -n "$PIPELINE_NS" -o jsonpath='{.status.outputDockerImageReference}')"
+    digest="$(oc get "$build" -n "$PIPELINE_NS" -o jsonpath='{.status.output.to.imageDigest}')"
+    [[ "$output" =~ ^[^@]+/[^/:@]+:[^/:@]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || \
+      die "Missing tagged output reference or SHA-256 digest on $build"
+    image="${output%:*}@$digest"
   else
+    existing="$(oc get deployment/model-intake -n "$PIPELINE_NS" --ignore-not-found \
+      -o jsonpath='{.metadata.name}{" "}{.spec.template.spec.containers[?(@.name=="app")].image}')"
+    if [[ -n "$existing" ]]; then
+      image="${existing#* }"
+      [[ -n "$image" ]] || die "Deployment/model-intake has no image for container app"
+    fi
     ok "skipping image build (--skip-build)"
   fi
 
-  oc apply -n "$PIPELINE_NS" -f "$ui_dir/deployment.yaml"
-  if [[ "$SKIP_BUILD" -eq 0 ]]; then
-    oc rollout restart deployment/model-intake -n "$PIPELINE_NS" >/dev/null 2>&1 || true
+  if [[ -n "$image" ]]; then
+    # Apply the selected image with the manifest, so the bundled image is
+    # never briefly rolled out over an existing installation.
+    (
+      local overlay image_json
+      overlay="$(mktemp -d)"
+      trap 'rm -rf "$overlay"' EXIT
+      cp "$ui_dir/deployment.yaml" "$overlay/"
+      image_json="$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$image")"
+      cat >"$overlay/kustomization.yaml" <<EOF
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml]
+patches:
+  - target: {kind: Deployment, name: model-intake}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: model-intake}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: app
+                image: $image_json
+EOF
+      oc apply -n "$PIPELINE_NS" -k "$overlay"
+    )
+  else
+    oc apply -n "$PIPELINE_NS" -f "$ui_dir/deployment.yaml"
   fi
-  wait_available "$PIPELINE_NS" model-intake 240s
+  oc rollout status deployment/model-intake -n "$PIPELINE_NS" --timeout=240s
   ok "Intake UI: https://$(oc get route -n "$PIPELINE_NS" model-intake -o jsonpath='{.spec.host}')"
 }
 

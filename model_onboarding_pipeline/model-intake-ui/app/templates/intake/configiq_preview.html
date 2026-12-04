@@ -1,0 +1,41 @@
+<details id="configiq-preview" data-endpoint="{{ url_for('intake.configiq_recommend') }}">
+    <summary>ConfigIQ sizing preview</summary>
+    <div class="configiq-body">
+        <p>Estimate the GPU configuration for this model with AISim and vLLM. You can continue without a recommendation.</p>
+        <div class="form-group" id="configiq-alternate" hidden>
+            <label for="configiq-model">Hugging Face model to simulate</label>
+            <input id="configiq-model" form="configiq-inputs" placeholder="Organization/model" autocomplete="off">
+            <p class="form-hint">Enter the model that corresponds to your artifact.</p>
+        </div>
+        <div class="form-row">
+            <div class="form-group">
+                <label for="configiq-system">GPU system to simulate</label>
+                <input id="configiq-system" form="configiq-inputs" list="configiq-systems" value="h200_sxm" autocomplete="off">
+                <p class="form-hint">H200 SXM is the example system. Choose the hardware you want to size.</p>
+                <datalist id="configiq-systems">
+                    {% for system in ['a100_sxm', 'b200_sxm', 'b300_sxm', 'b60', 'gb200', 'gb300', 'h100_sxm', 'h200_sxm', 'l40s', 'rtx_pro_6000_server'] %}
+                    <option value="{{ system }}"></option>
+                    {% endfor %}
+                </datalist>
+            </div>
+            <div class="form-group">
+                <label for="configiq-tpot">Target time per output token (ms)</label>
+                <input id="configiq-tpot" form="configiq-inputs" type="number" min="0" step="any" value="30">
+            </div>
+        </div>
+        <div class="form-row">
+            <div class="form-group">
+                <label for="configiq-isl">Input tokens per request</label>
+                <input id="configiq-isl" form="configiq-inputs" type="number" min="1" step="1" value="128">
+            </div>
+            <div class="form-group">
+                <label for="configiq-osl">Output tokens per request</label>
+                <input id="configiq-osl" form="configiq-inputs" type="number" min="1" step="1" value="32">
+            </div>
+        </div>
+        <p id="configiq-workload"></p>
+        <button type="button" form="configiq-inputs" id="configiq-request" class="btn btn-outline" aria-controls="configiq-result">Get recommendation</button>
+        <p id="configiq-status" role="status" aria-live="polite" aria-atomic="true"></p>
+        <div id="configiq-result"></div>
+    </div>
+</details>

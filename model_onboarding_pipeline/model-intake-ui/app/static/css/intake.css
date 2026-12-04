@@ -61,6 +61,23 @@
 .intake-review .review-label { width: min(42%, 11.25rem); }
 .intake-review td { vertical-align: top; overflow-wrap: anywhere; }
 
+#configiq-preview {
+    margin-block: 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    overflow-wrap: anywhere;
+}
+#configiq-preview summary { cursor: pointer; padding: .9rem 1rem; font-weight: 600; }
+#configiq-preview summary:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -3px; }
+.configiq-body { padding: 0 1rem 1rem; }
+.configiq-body > p { margin-block: 0 .85rem; }
+#configiq-status { margin: .75rem 0 0; }
+#configiq-status:empty { margin: 0; }
+#configiq-result dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .4rem 1rem; margin-block: .65rem; }
+#configiq-result dt { color: var(--color-text-muted); }
+#configiq-result dd { margin: 0; }
+#configiq-result ul { padding-inline-start: 1.25rem; }
+
 @media (max-width: 46rem) {
     body { flex-direction: column; }
     .sidebar { position: static; width: 100%; }

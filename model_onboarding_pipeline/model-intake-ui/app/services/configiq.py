@@ -123,6 +123,13 @@ def recommend(url, timeout, payload):
     if status != 200 or result.get("status") == "failed":
         error = result.get("error")
         code = error.get("code") if isinstance(error, dict) else None
+        detail = error.get("message") if isinstance(error, dict) else None
+        # AISim currently reports unsupported Hugging Face architectures with
+        # the generic AISIM_UNAVAILABLE code. Normalize that known response
+        # so the intake UI does not imply that the service is down.
+        if (code == "AISIM_UNAVAILABLE" and isinstance(detail, str)
+                and "architecture" in detail.casefold() and "not supported" in detail.casefold()):
+            code = "AISIM_UNSUPPORTED"
         if not isinstance(code, str) or code not in ERRORS:
             code = {400: "INVALID_REQUEST", 429: "AISIM_BUSY", 504: "AISIM_TIMEOUT"}.get(status, "AISIM_UNAVAILABLE")
         raise RecommendationError(code)

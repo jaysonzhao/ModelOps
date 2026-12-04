@@ -169,10 +169,17 @@
             if (activeRequest !== controller) return;
             if (!response.ok || data?.status === 'failed') {
                 const error = data?.error || {};
-                const noMatch = error.code === 'AISIM_NO_CONFIGURATION';
-                status.textContent = (noMatch ? 'No matching configuration. ' : 'Recommendation unavailable. ') +
-                    (typeof error.message === 'string' ? error.message : 'Try again.') +
-                    (error.code ? ' (' + error.code + ')' : '');
+                const fallbacks = {
+                    MODEL_NOT_FOUND: 'ConfigIQ could not resolve this model ID.',
+                    AISIM_NO_CONFIGURATION: 'No matching configuration was found.',
+                    AISIM_UNSUPPORTED: 'ConfigIQ does not support this model, system or workload combination.',
+                    AISIM_BUSY: 'ConfigIQ is busy. Try again shortly.',
+                    AISIM_TIMEOUT: 'ConfigIQ did not finish before the recommendation timeout.',
+                    AISIM_UNAVAILABLE: 'The ConfigIQ recommendation service is unavailable.',
+                };
+                const message = typeof error.message === 'string' ? error.message :
+                    (fallbacks[error.code] || 'The recommendation could not be completed.');
+                status.textContent = message + (error.code ? ' (' + error.code + ')' : '');
                 return;
             }
             if (data?.status !== 'completed' || !(data.recommendation?.gpusNeeded > 0)) {
